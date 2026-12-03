@@ -2,8 +2,7 @@
 
 Chat y agente de programación para la terminal, escrito en Go. Usa tu clave de la API de DeepSeek y trabaja en el directorio desde el que lo ejecutas. La interfaz está en inglés.
 
-<img width="1366" height="768" alt="Captura desde 2026-12-03 16-19-23" src="https://github.com/user-attachments/assets/eb3a7402-5ddb-4879-912a-cffa5630830c" />
-
+<img width="1366" height="768" alt="Captura desde 2026-12-03 16-30-26" src="https://github.com/user-attachments/assets/5fdf4461-1aac-416b-afe8-d84e03855e12" />
 
 ## Instalación
 

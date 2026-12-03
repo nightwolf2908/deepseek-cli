@@ -51,16 +51,15 @@ Escribe `/` para abrir el menú. Usa **↑ / ↓** para moverte, **Enter** para 
 | `/agent` | Entra en modo Agent. |
 | `/chat` | Vuelve a modo Chat. |
 | `/new` | Inicia una conversación nueva. |
-| `/sessions` | Abre el selector de conversaciones guardadas en este directorio. |
-| `/resume [ID]` | Retoma la conversación indicada o la más reciente. |
+| `/sessions` | Lista, retoma y elimina conversaciones guardadas en este directorio. |
 | `/continue` | Continúa un turno incompleto del agente. |
 | `/exit` | Cierra el programa. |
 
-En `/sessions`, usa **↑ / ↓** para navegar, **Enter** para retomar, **d** y luego **y** para eliminar, y **q** para volver. Eliminar una sesión borra su conversación guardada y conserva los archivos del proyecto.
+En `/sessions`, cada fila muestra un título breve basado en el primer mensaje y la fecha de la última actualización. Usa **↑ / ↓** para navegar, **Enter** para retomar, **d** y luego **y** para eliminar, y **q** para volver. Eliminar una sesión borra su conversación guardada y conserva los archivos del proyecto.
 
 ## Sesiones y recuperación
 
-Las conversaciones interactivas se guardan localmente por directorio en `~/.config/deepseek-cli/sessions/`. Durante una tarea, el agente registra el estado antes y después de cada herramienta y resume el contexto antiguo cuando crece. Pulsa **Ctrl+C** para detener el turno, o usa `/continue` para retomarlo después. Si cerraste el binario, usa primero `/resume`.
+Las conversaciones interactivas se guardan localmente por directorio en `~/.config/deepseek-cli/sessions/`. Durante una tarea, el agente registra el estado antes y después de cada herramienta y resume el contexto antiguo cuando crece. Pulsa **Ctrl+C** para detener el turno y usa `/continue` para retomarlo. Si cerraste el binario, abre primero la conversación desde `/sessions`.
 
 ## Comprobar la instalación
 

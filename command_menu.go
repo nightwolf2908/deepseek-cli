@@ -21,8 +21,7 @@ var slashCommands = []slashCommand{
 	{"/agent", "/agent", "Enter agent mode"},
 	{"/chat", "/chat", "Return to chat mode"},
 	{"/new", "/new", "Start a new conversation"},
-	{"/sessions", "/sessions", "Browse saved sessions. Use ↑/↓ to move and d to delete."},
-	{"/resume", "/resume [ID]", "Resume a saved conversation (latest by default)"},
+	{"/sessions", "/sessions", "Browse saved sessions. Enter resumes; d deletes."},
 	{"/continue", "/continue", "Continue an unfinished agent turn"},
 	{"/exit", "/exit", "Quit"},
 }

@@ -330,7 +330,7 @@ func run(ctx context.Context) error {
 			stopAgent()
 		}
 		session = saved
-		fmt.Printf("Resumed session %s.\n", session.ID)
+		fmt.Printf("Resumed: %s\n", shortSessionTitle(session.Title))
 		if session.Pending {
 			fmt.Println("An agent turn is unfinished. Use /continue or give new instructions.")
 		}
@@ -352,8 +352,7 @@ func run(ctx context.Context) error {
 			return line.err
 		}
 		prompt := strings.TrimSpace(line.text)
-		command, argument, _ := strings.Cut(prompt, " ")
-		argument = strings.TrimSpace(argument)
+		command, _, _ := strings.Cut(prompt, " ")
 		switch command {
 		case "":
 			continue
@@ -389,11 +388,6 @@ func run(ctx context.Context) error {
 				err = resume(selected)
 			}
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-			continue
-		case "/resume":
-			if err := resume(argument); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
 			continue

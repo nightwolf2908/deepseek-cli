@@ -20,6 +20,7 @@ type sessionStore struct {
 
 type savedSession struct {
 	ID       string      `json:"id"`
+	Title    string      `json:"title,omitempty"`
 	Agent    bool        `json:"agent"`
 	Messages []message   `json:"messages"`
 	Pending  bool        `json:"pending,omitempty"`
@@ -46,6 +47,9 @@ func openSessionStore() (sessionStore, error) {
 func (s sessionStore) save(session *savedSession) error {
 	err := s.withWriteLock(func() error {
 		snapshot := *session
+		if snapshot.Title == "" {
+			snapshot.Title = conversationTitle(snapshot.Messages)
+		}
 		if snapshot.ID == "" {
 			snapshot.ID = strings.ToLower(rand.Text())
 		} else if _, err := os.Stat(filepath.Join(s.dir, snapshot.ID+".json")); err != nil {
@@ -62,6 +66,7 @@ func (s sessionStore) save(session *savedSession) error {
 			return err
 		}
 		session.ID = snapshot.ID
+		session.Title = snapshot.Title
 		return nil
 	})
 	if err != nil {
@@ -87,7 +92,82 @@ func (s sessionStore) withWriteLock(action func() error) error {
 
 type sessionEntry struct {
 	id       string
+	title    string
 	modified time.Time
+}
+
+func shortSessionTitle(text string) string {
+	words := strings.Fields(terminalText(text))
+	title := strings.Join(words, " ")
+	const limit = 54
+	runes := []rune(title)
+	if len(runes) > limit {
+		return strings.TrimRight(string(runes[:limit-1]), " ") + "…"
+	}
+	return title
+}
+
+func conversationTitle(messages []message) string {
+	for _, entry := range messages {
+		if entry.Role == "user" {
+			if title := shortSessionTitle(entry.Content); title != "" {
+				return title
+			}
+		}
+	}
+	return "Untitled conversation"
+}
+
+// Read the title near the start of new sessions. Older sessions only need
+// to be decoded through their first user message to derive the same label.
+func readSessionTitle(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return "Untitled conversation"
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return "Untitled conversation"
+	}
+	for decoder.More() {
+		field, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		switch field {
+		case "title":
+			var title string
+			if decoder.Decode(&title) != nil {
+				return "Untitled conversation"
+			}
+			if title = shortSessionTitle(title); title != "" {
+				return title
+			}
+		case "messages":
+			if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+				return "Untitled conversation"
+			}
+			for decoder.More() {
+				var entry message
+				if decoder.Decode(&entry) != nil {
+					return "Untitled conversation"
+				}
+				if entry.Role == "user" {
+					if title := shortSessionTitle(entry.Content); title != "" {
+						return title
+					}
+				}
+			}
+			return "Untitled conversation"
+		default:
+			var unused json.RawMessage
+			if decoder.Decode(&unused) != nil {
+				return "Untitled conversation"
+			}
+		}
+	}
+	return "Untitled conversation"
 }
 
 func validSessionID(id string) bool {
@@ -120,7 +200,9 @@ func (s sessionStore) entries() ([]sessionEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, sessionEntry{id, info.ModTime()})
+		entries = append(entries, sessionEntry{
+			id: id, title: readSessionTitle(filepath.Join(s.dir, file.Name())), modified: info.ModTime(),
+		})
 	}
 	slices.SortFunc(entries, func(a, b sessionEntry) int { return b.modified.Compare(a.modified) })
 	return entries, nil
@@ -128,16 +210,6 @@ func (s sessionStore) entries() ([]sessionEntry, error) {
 
 func (s sessionStore) load(id string) (savedSession, error) {
 	var session savedSession
-	if id == "" {
-		entries, err := s.entries()
-		if err != nil {
-			return session, err
-		}
-		if len(entries) == 0 {
-			return session, errors.New("no saved conversations in this directory")
-		}
-		id = entries[0].id
-	}
 	if !validSessionID(id) {
 		return session, errors.New("invalid session ID; use /sessions to see saved IDs")
 	}
@@ -150,6 +222,9 @@ func (s sessionStore) load(id string) (savedSession, error) {
 	}
 	if session.ID != id {
 		return savedSession{}, errors.New("saved conversation ID does not match its filename")
+	}
+	if session.Title == "" {
+		session.Title = conversationTitle(session.Messages)
 	}
 	return session, nil
 }

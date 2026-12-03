@@ -1,11 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 )
@@ -22,32 +21,26 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 		fmt.Fprintln(output, sessionMenuKeys)
 		return "", nil
 	}
-	stty := func(args ...string) ([]byte, error) {
-		cmd := exec.Command("stty", args...)
-		cmd.Stdin = input
-		return cmd.Output()
-	}
-	state, err := stty("-g")
+	state, err := terminalSettings(input, "-g")
 	if err != nil {
 		return "", fmt.Errorf("the session selector needs an interactive terminal: %w", err)
 	}
-	if _, err := stty("-icanon", "-echo", "-isig", "min", "1", "time", "0"); err != nil {
+	if _, err := terminalSettings(input, "-icanon", "-echo", "-isig", "min", "1", "time", "0"); err != nil {
 		return "", err
 	}
 	fmt.Fprint(output, "\x1b[?1049h")
 	defer func() {
 		fmt.Fprint(output, "\x1b[?1049l")
-		_, restoreErr := stty(strings.TrimSpace(string(state)))
+		_, restoreErr := terminalSettings(input, strings.TrimSpace(string(state)))
 		err = errors.Join(err, restoreErr)
 	}()
 
-	keys := bufio.NewReader(input)
 	cursor := 0
 	confirm := false
 	status := ""
 	for {
 		renderSessionMenu(output, entries, cursor, confirm, status)
-		key, err := readSessionKey(keys)
+		key, err := readSessionKey(input)
 		if err != nil {
 			return "", err
 		}
@@ -64,6 +57,7 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 				continue
 			}
 			id := entries[cursor].id
+			priorTitle := entries[cursor].title
 			if err := s.delete(id); err != nil {
 				status = terminalText(err.Error())
 				continue
@@ -71,7 +65,7 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 			onDelete(id)
 			entries = slices.Delete(entries, cursor, cursor+1)
 			cursor = max(0, min(cursor, len(entries)-1))
-			status = "Deleted session " + id + "."
+			status = "Deleted: " + priorTitle + "."
 			continue
 		}
 		switch key {
@@ -92,16 +86,21 @@ const (
 	sessionDown
 )
 
-func readSessionKey(keys *bufio.Reader) (int, error) {
-	key, err := keys.ReadByte()
+func readSessionKey(input io.Reader) (int, error) {
+	var data [1]byte
+	readByte := func() (byte, error) {
+		_, err := io.ReadFull(input, data[:])
+		return data[0], err
+	}
+	key, err := readByte()
 	if err != nil || key != 27 {
 		return int(key), err
 	}
-	prefix, err := keys.ReadByte()
+	prefix, err := readByte()
 	if err != nil || prefix != '[' && prefix != 'O' {
 		return int(prefix), err
 	}
-	direction, err := keys.ReadByte()
+	direction, err := readByte()
 	switch direction {
 	case 'A':
 		return sessionUp, err
@@ -123,7 +122,7 @@ func renderSessionMenu(output *os.File, entries []sessionEntry, cursor int, conf
 	start := cursor / pageSize * pageSize
 	for i := start; i < min(start+pageSize, len(entries)); i++ {
 		entry := entries[i]
-		line := fmt.Sprintf("%s  %s", entry.modified.Local().Format("2006-01-02 15:04:05"), entry.id)
+		line := fmt.Sprintf("%s  %s", entry.title, entry.modified.Local().Format("2006-01-02 15:04"))
 		if i == cursor {
 			fmt.Fprintf(output, "› \x1b[7m%s\x1b[0m\n", line)
 		} else {
@@ -131,7 +130,7 @@ func renderSessionMenu(output *os.File, entries []sessionEntry, cursor int, conf
 		}
 	}
 	if confirm {
-		fmt.Fprintf(output, "\nDelete session %s? [y/N]\n", entries[cursor].id)
+		fmt.Fprintf(output, "\nDelete %q? [y/N]\n", entries[cursor].title)
 	} else if status != "" {
 		fmt.Fprintln(output, "\n"+status)
 	}

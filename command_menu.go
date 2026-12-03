@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type slashCommand struct {
+	name, usage, description string
+}
+
+var slashCommands = []slashCommand{
+	{"/help", "/help", "Show modes and commands"},
+	{"/agent", "/agent", "Enter agent mode"},
+	{"/chat", "/chat", "Return to chat mode"},
+	{"/new", "/new", "Start a new conversation"},
+	{"/sessions", "/sessions", "Browse saved sessions. Use ↑/↓ to move and d to delete."},
+	{"/resume", "/resume [ID]", "Resume a saved conversation (latest by default)"},
+	{"/continue", "/continue", "Continue an unfinished agent turn"},
+	{"/exit", "/exit", "Quit"},
+}
+
+type keyResult struct {
+	key byte
+	err error
+}
+
+type terminalKeyboard struct {
+	input, output *os.File
+	requests      chan struct{}
+	keys          chan keyResult
+	pending       bool
+}
+
+func keyboardAvailable(input, output *os.File) bool {
+	for _, file := range []*os.File{input, output} {
+		info, err := file.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+			return false
+		}
+	}
+	_, err := terminalSettings(input, "-g")
+	return err == nil
+}
+
+func terminalSettings(input *os.File, args ...string) ([]byte, error) {
+	cmd := exec.Command("stty", args...)
+	cmd.Stdin = input
+	return cmd.Output()
+}
+
+func newTerminalKeyboard(ctx context.Context, input, output *os.File) *terminalKeyboard {
+	k := &terminalKeyboard{input: input, output: output, requests: make(chan struct{}, 1), keys: make(chan keyResult)}
+	go func() {
+		defer close(k.keys)
+		var data [1]byte
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-k.requests:
+			}
+			_, err := io.ReadFull(input, data[:])
+			select {
+			case <-ctx.Done():
+				return
+			case k.keys <- keyResult{data[0], err}:
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return k
+}
+
+func (k *terminalKeyboard) readKey(ctx context.Context) (byte, error) {
+	if !k.pending {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case k.requests <- struct{}{}:
+			k.pending = true
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case result, ok := <-k.keys:
+		k.pending = false
+		if !ok {
+			return 0, io.EOF
+		}
+		return result.key, result.err
+	}
+}
+
+func (k *terminalKeyboard) readEscape(ctx context.Context) byte {
+	escape, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	prefix, err := k.readKey(escape)
+	if err != nil || prefix != '[' && prefix != 'O' {
+		return 0
+	}
+	for {
+		key, err := k.readKey(escape)
+		if err != nil {
+			return 0
+		}
+		if key >= '@' && key <= '~' {
+			return key
+		}
+	}
+}
+
+func matchingCommands(text string) []slashCommand {
+	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \t") {
+		return nil
+	}
+	var matches []slashCommand
+	for _, option := range slashCommands {
+		if strings.HasPrefix(option.name, text) {
+			matches = append(matches, option)
+		}
+	}
+	return matches
+}
+
+func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu bool) (line inputLine, ok bool) {
+	state, err := terminalSettings(k.input, "-g")
+	if err != nil {
+		return inputLine{err: err}, false
+	}
+	options := []string{"-icanon", "-echo", "min", "1", "time", "0"}
+	if allowMenu {
+		options = append(options, "-isig")
+	}
+	if _, err := terminalSettings(k.input, options...); err != nil {
+		return inputLine{err: err}, false
+	}
+	columns := 80
+	rows := 24
+	if size, err := terminalSettings(k.input, "size"); err == nil {
+		fields := strings.Fields(string(size))
+		if len(fields) == 2 {
+			if value, err := strconv.Atoi(fields[0]); err == nil && value > 0 {
+				rows = value
+			}
+			if value, err := strconv.Atoi(fields[1]); err == nil && value > 0 {
+				columns = value
+			}
+		}
+	}
+	defer func() {
+		if _, err := terminalSettings(k.input, strings.TrimSpace(string(state))); err != nil && line.err == nil {
+			line.err, ok = err, false
+		}
+	}()
+
+	var text []byte
+	index := 0
+	menuEnabled := allowMenu
+	for {
+		var matches []slashCommand
+		if menuEnabled {
+			matches = matchingCommands(string(text))
+		}
+		index = min(index, max(0, len(matches)-1))
+		visibleRows := min(len(matches), max(0, rows-2))
+		if visibleRows > 0 {
+			first := max(0, index-visibleRows+1)
+			renderCommandLine(k.output, label, text, matches[first:first+visibleRows], index-first, columns)
+		} else {
+			renderCommandLine(k.output, label, text, nil, 0, columns)
+		}
+		key, err := k.readKey(ctx)
+		if err != nil {
+			fmt.Fprint(k.output, "\r\x1b[J")
+			if err == io.EOF {
+				return inputLine{}, false
+			}
+			return inputLine{err: err}, false
+		}
+		switch key {
+		case 3:
+			fmt.Fprint(k.output, "\r\x1b[J")
+			return inputLine{}, false
+		case 4:
+			if len(text) == 0 {
+				fmt.Fprint(k.output, "\r\x1b[J")
+				return inputLine{}, false
+			}
+		case 21:
+			text, index = nil, 0
+			menuEnabled = allowMenu
+		case 8, 127:
+			if len(text) != 0 {
+				_, size := utf8.DecodeLastRune(text)
+				text = text[:len(text)-size]
+				index = 0
+				menuEnabled = allowMenu
+			}
+		case 27:
+			switch k.readEscape(ctx) {
+			case 'A':
+				index = max(0, index-1)
+			case 'B':
+				index = min(max(0, len(matches)-1), index+1)
+			case 0:
+				menuEnabled = false
+			}
+		case '\r', '\n', '\t':
+			if len(matches) > 0 {
+				text = []byte(matches[index].name)
+			}
+			if key == '\t' {
+				menuEnabled = false
+				continue
+			}
+			renderCommandLine(k.output, label, text, nil, 0, columns)
+			fmt.Fprintln(k.output)
+			return inputLine{text: string(text)}, true
+		default:
+			if key >= 32 && len(text) < 8<<20 {
+				text = append(text, key)
+				index = 0
+				menuEnabled = allowMenu
+			}
+		}
+	}
+}
+
+func renderCommandLine(w io.Writer, label string, text []byte, matches []slashCommand, selected, columns int) {
+	visible := []rune(terminalText(strings.ToValidUTF8(string(text), "")))
+	available := max(1, columns-len(label)-2)
+	if len(visible) > available {
+		visible = visible[len(visible)-available:]
+	}
+	fmt.Fprintf(w, "\r\x1b[J%s%s", label, string(visible))
+	if len(matches) == 0 {
+		return
+	}
+	for i, option := range matches {
+		row := []rune(fmt.Sprintf("%-14s%s", option.usage, option.description))
+		row = row[:min(len(row), max(1, columns-4))]
+		if i == selected {
+			fmt.Fprintf(w, "\r\n  \x1b[7m%s\x1b[0m", string(row))
+		} else {
+			fmt.Fprintf(w, "\r\n  %s", string(row))
+		}
+	}
+	fmt.Fprintf(w, "\x1b[%dA\r\x1b[%dC", len(matches), len(label)+len(visible))
+}

@@ -44,6 +44,7 @@ var agentTools = json.RawMessage(`[
 type workspaceAgent struct {
 	root          *os.Root
 	confirmInput  *lineInput
+	keyboard      *terminalKeyboard
 	confirmOutput io.Writer
 	activity      *workingDisplay
 	memory        *agentMemory
@@ -328,14 +329,21 @@ func (a *workspaceAgent) readText(path string) (string, fs.FileMode, error) {
 }
 
 func (a *workspaceAgent) approve(ctx context.Context, preview string) bool {
-	if a.confirmInput == nil {
+	if a.confirmInput == nil && a.keyboard == nil {
 		return false
 	}
 	a.activity.stop()
 	defer a.activity.start()
 	fmt.Fprintln(a.confirmOutput, terminalText(preview))
-	fmt.Fprint(a.confirmOutput, "Approve? [y/N] ")
-	line, ok := a.confirmInput.next(ctx)
+	const label = "Approve? [y/N] "
+	var line inputLine
+	var ok bool
+	if a.keyboard != nil {
+		line, ok = a.keyboard.readLine(ctx, label, false)
+	} else {
+		fmt.Fprint(a.confirmOutput, label)
+		line, ok = a.confirmInput.next(ctx)
+	}
 	if ctx.Err() != nil {
 		fmt.Fprintln(a.confirmOutput)
 	}

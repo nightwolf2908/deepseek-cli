@@ -180,6 +180,14 @@ func readStream(input io.Reader, output io.Writer) (string, error) {
 	return "", io.ErrUnexpectedEOF
 }
 
+const welcomeArt = "        .\n" +
+	"       \":\"\n" +
+	"    ___ : ___     |\"\\/\"|\n" +
+	"  ,'         `.    \\  /\n" +
+	"\n" +
+	"  |  o        \\___/  |\n" +
+	"~^~^~^~^~^~^~^~^~^~^~^~^~\n"
+
 func run(ctx context.Context) error {
 	agentMode := flag.Bool("agent", false, "start in agent mode with automatic edits and standard checks")
 	model := flag.String("model", "deepseek-flash", "DeepSeek model")
@@ -190,12 +198,23 @@ func run(ctx context.Context) error {
 	}
 	flag.Parse()
 
+	inputInfo, err := os.Stdin.Stat()
+	if err != nil {
+		return err
+	}
+	interactive := flag.NArg() == 0 && inputInfo.Mode()&os.ModeCharDevice != 0
+	terminalUI := interactive && keyboardAvailable(os.Stdin, os.Stdout)
+	if terminalUI {
+		fmt.Print("\x1b[2J\x1b[H", welcomeArt, "\n")
+	}
+
 	key, err := readAPIKey()
 	if err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 10 * time.Minute}
 	var input *lineInput
+	var keyboard *terminalKeyboard
 	var agent *workspaceAgent
 	stopAgent := func() {
 		if agent != nil {
@@ -212,6 +231,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		opened.keyboard = keyboard
 		agent = opened
 		fmt.Fprintln(os.Stderr, "Agent mode. Edits and standard checks run automatically. Tool results are sent to DeepSeek.")
 		return nil
@@ -246,10 +266,6 @@ func run(ctx context.Context) error {
 		return append(history, message{Role: "assistant", Content: answer}), err
 	}
 
-	inputInfo, err := os.Stdin.Stat()
-	if err != nil {
-		return err
-	}
 	prompt := strings.Join(flag.Args(), " ")
 	if inputInfo.Mode()&os.ModeCharDevice == 0 {
 		input, err := io.ReadAll(os.Stdin)
@@ -258,7 +274,7 @@ func run(ctx context.Context) error {
 		}
 		prompt += "\n\n" + string(input)
 	}
-	if flag.NArg() > 0 || inputInfo.Mode()&os.ModeCharDevice == 0 {
+	if !interactive {
 		prompt = strings.TrimSpace(prompt)
 		if prompt == "" {
 			return errors.New("provide a prompt or pipe text into standard input")
@@ -280,9 +296,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	input = scanInput(ctx, os.Stdin)
+	if terminalUI {
+		keyboard = newTerminalKeyboard(ctx, os.Stdin, os.Stdout)
+	} else {
+		input = scanInput(ctx, os.Stdin)
+	}
 	if agent != nil {
 		agent.confirmInput = input
+		agent.keyboard = keyboard
 	}
 	mode := func() string {
 		if agent != nil {
@@ -316,8 +337,16 @@ func run(ctx context.Context) error {
 		return nil
 	}
 	for {
-		fmt.Printf("\n[%s] You> ", mode())
-		line, ok := input.next(ctx)
+		promptLabel := fmt.Sprintf("[%s] You> ", mode())
+		var line inputLine
+		var ok bool
+		if keyboard != nil {
+			fmt.Println()
+			line, ok = keyboard.readLine(ctx, promptLabel, true)
+		} else {
+			fmt.Print("\n" + promptLabel)
+			line, ok = input.next(ctx)
+		}
 		if !ok || line.err != nil {
 			fmt.Println()
 			return line.err
@@ -335,14 +364,10 @@ func run(ctx context.Context) error {
 			fmt.Println("Chat   Answers your messages. It cannot run commands, access your files, or take actions on your computer.")
 			fmt.Println("Agent  Can read and edit the current project and run commands in a sandbox.")
 			fmt.Println()
-			fmt.Println("/help         Show modes and commands")
-			fmt.Println("/agent        Enter agent mode")
-			fmt.Println("/chat         Return to chat mode")
-			fmt.Println("/new          Start a new conversation")
-			fmt.Println("/sessions     Browse saved sessions. Use ↑/↓ to move and d to delete.")
-			fmt.Println("/resume [ID]  Resume a saved conversation (latest by default)")
-			fmt.Println("/continue     Continue an unfinished agent turn")
-			fmt.Println("/exit         Quit")
+			for _, option := range slashCommands {
+				fmt.Printf("%-14s%s\n", option.usage, option.description)
+			}
+			fmt.Println("Type / to open the command menu. Use ↑/↓ and Enter to select.")
 			fmt.Println("Ctrl+C        Stop the current turn and return to the prompt")
 			continue
 		case "/agent":

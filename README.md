@@ -1,0 +1,66 @@
+# DeepSeek CLI
+
+Chat y agente de programación para la terminal, escrito en Go. Usa tu clave de la API de DeepSeek y trabaja en el directorio desde el que lo ejecutas. La interfaz está en inglés.
+
+## Instalación
+
+Necesitas Linux, Go 1.25 o posterior y una clave de DeepSeek. Para ejecutar comandos en modo Agent necesitas Bubblewrap (`bwrap`). La búsqueda en el proyecto usa `rg` y las consultas de cambios usan `git`.
+
+Desde la raíz del proyecto:
+
+```bash
+mkdir -p bin "$HOME/.local/bin"
+go build -buildvcs=false -o bin/deepseek .
+install -m 755 bin/deepseek "$HOME/.local/bin/deepseek"
+```
+
+Si `deepseek` no aparece en tu terminal, puedes ejecutar `./bin/deepseek` directamente o añadir `~/.local/bin` al `PATH`.
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+La primera vez, el programa te pide la clave. La entrada es visible mientras escribes. La clave se guarda con permisos `0600` en `~/.config/deepseek-cli/api-key` y se reutiliza automáticamente. Si tienes configurada la variable `XDG_CONFIG_HOME`, se usa ese directorio como base.
+
+## Uso
+
+```bash
+deepseek
+deepseek -agent
+deepseek -model deepseek-v4-pro "Explain this error"
+cat build.log | deepseek "Summarize the build errors"
+```
+
+El modelo predeterminado es `deepseek-flash`. El prompt indica si estás en `[Chat]` o `[Agent]`.
+
+- **Chat** responde a tus mensajes. El modelo no puede abrir archivos por su cuenta, ejecutar comandos ni realizar acciones en tu equipo. Si pasas un archivo por una tubería, su contenido forma parte de la consulta.
+- **Agent** lee el `AGENTS.md` del directorio actual, busca y edita archivos del proyecto, aplica parches en varios archivos y consulta el estado y los cambios de Git. También puede generar PDF de texto sencillo sin herramientas externas. Por ejemplo, pídele `Create secretos.pdf containing the word secretos.`
+
+El agente aplica ediciones solicitadas y ejecuta comprobaciones predefinidas de forma automática. Para otros comandos pide confirmación. Los comandos se ejecutan en un sandbox sin red, con el proyecto en solo lectura y un `/tmp` escribible. Las ediciones y la creación de PDF usan las herramientas propias del agente. Las herramientas de shell que están fuera del `PATH` del sandbox pueden estar disponibles en tu terminal normal.
+
+Los mensajes y los resultados de las herramientas que el agente necesita para trabajar se envían a la API de DeepSeek.
+
+## Comandos
+
+Escribe `/` para abrir el menú. Usa **↑ / ↓** para moverte, **Enter** para ejecutar el comando seleccionado o sigue escribiendo para filtrar.
+
+| Comando | Acción |
+| --- | --- |
+| `/help` | Muestra los modos y comandos. |
+| `/agent` | Entra en modo Agent. |
+| `/chat` | Vuelve a modo Chat. |
+| `/new` | Inicia una conversación nueva. |
+| `/sessions` | Abre el selector de conversaciones guardadas en este directorio. |
+| `/resume [ID]` | Retoma la conversación indicada o la más reciente. |
+| `/continue` | Continúa un turno incompleto del agente. |
+| `/exit` | Cierra el programa. |
+
+En `/sessions`, usa **↑ / ↓** para navegar, **Enter** para retomar, **d** y luego **y** para eliminar, y **q** para volver. Eliminar una sesión borra su conversación guardada y conserva los archivos del proyecto.
+
+## Sesiones y recuperación
+
+Las conversaciones interactivas se guardan localmente por directorio en `~/.config/deepseek-cli/sessions/`. Durante una tarea, el agente registra el estado antes y después de cada herramienta y resume el contexto antiguo cuando crece. Pulsa **Ctrl+C** para detener el turno, o usa `/continue` para retomarlo después. Si cerraste el binario, usa primero `/resume`.
+
+## Comprobar la instalación
+
+Ejecuta `deepseek -h` para comprobar que el binario está en el `PATH`. Para probar Bubblewrap, abre `deepseek -agent` y pídele `Run pwd in the sandbox and show me the output.` El comando debe devolver `/project` dentro del sandbox.

@@ -1,6 +1,7 @@
 # DeepSeek CLI
 
 Chat y agente de programación para la terminal, escrito en Go. Usa tu clave de la API de DeepSeek y trabaja en el directorio desde el que lo ejecutas. La interfaz está en inglés.
+<img width="1366" height="768" alt="Captura desde 2026-12-03 15-56-48" src="https://github.com/user-attachments/assets/e4e486ae-be59-4550-94f1-76ea61ec530b" />
 
 ## Instalación
 

@@ -20,6 +20,7 @@ var slashCommands = []slashCommand{
 	{"/help", "/help", "Show modes and commands"},
 	{"/agent", "/agent", "Enter agent mode"},
 	{"/chat", "/chat", "Return to chat mode"},
+	{"/model", "/model", "Choose the DeepSeek model"},
 	{"/new", "/new", "Start a new conversation"},
 	{"/sessions", "/sessions", "Browse saved sessions. Enter resumes; d deletes."},
 	{"/continue", "/continue", "Continue an unfinished agent turn"},

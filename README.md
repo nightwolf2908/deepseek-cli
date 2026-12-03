@@ -34,7 +34,7 @@ deepseek -model deepseek-v4-pro "Explain this error"
 cat build.log | deepseek "Summarize the build errors"
 ```
 
-El modelo predeterminado es `deepseek-flash`. El prompt indica si estás en `[Chat]` o `[Agent]`.
+El modelo predeterminado es `deepseek-flash`. Usa `/model` para elegir entre Flash y Pro durante la ejecución. El prompt indica si estás en `[Chat]` o `[Agent]`.
 
 - **Chat** responde a tus mensajes. El modelo no puede abrir archivos por su cuenta, ejecutar comandos ni realizar acciones en tu equipo. Si pasas un archivo por una tubería, su contenido forma parte de la consulta.
 - **Agent** lee el `AGENTS.md` del directorio actual, busca y edita archivos del proyecto, aplica parches en varios archivos y consulta el estado y los cambios de Git. También puede generar PDF de texto sencillo sin herramientas externas. Por ejemplo, pídele `Create secretos.pdf containing the word secretos.`
@@ -52,6 +52,7 @@ Escribe `/` para abrir el menú. Usa **↑ / ↓** para moverte, **Enter** para 
 | `/help` | Muestra los modos y comandos. |
 | `/agent` | Entra en modo Agent. |
 | `/chat` | Vuelve a modo Chat. |
+| `/model` | Muestra el modelo activo y permite cambiarlo con las flechas y Enter. |
 | `/new` | Inicia una conversación nueva. |
 | `/sessions` | Lista, retoma y elimina conversaciones guardadas en este directorio. |
 | `/continue` | Continúa un turno incompleto del agente. |

@@ -377,6 +377,15 @@ func run(ctx context.Context) error {
 		case "/chat":
 			stopAgent()
 			continue
+		case "/model":
+			selected, err := selectModel(os.Stdin, os.Stdout, *model)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			} else if selected != "" {
+				*model = selected
+				fmt.Printf("Model: %s\n", *model)
+			}
+			continue
 
 		case "/sessions":
 			selected, err := store.browseSessions(os.Stdin, os.Stdout, func(id string) {

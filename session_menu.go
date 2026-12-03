@@ -21,26 +21,18 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 		fmt.Fprintln(output, sessionMenuKeys)
 		return "", nil
 	}
-	state, err := terminalSettings(input, "-g")
+	closeMenu, err := openTerminalMenu(input, output)
 	if err != nil {
-		return "", fmt.Errorf("the session selector needs an interactive terminal: %w", err)
-	}
-	if _, err := terminalSettings(input, "-icanon", "-echo", "-isig", "min", "1", "time", "0"); err != nil {
 		return "", err
 	}
-	fmt.Fprint(output, "\x1b[?1049h")
-	defer func() {
-		fmt.Fprint(output, "\x1b[?1049l")
-		_, restoreErr := terminalSettings(input, strings.TrimSpace(string(state)))
-		err = errors.Join(err, restoreErr)
-	}()
+	defer func() { err = errors.Join(err, closeMenu()) }()
 
 	cursor := 0
 	confirm := false
 	status := ""
 	for {
 		renderSessionMenu(output, entries, cursor, confirm, status)
-		key, err := readSessionKey(input)
+		key, err := readMenuKey(input)
 		if err != nil {
 			return "", err
 		}
@@ -69,9 +61,9 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 			continue
 		}
 		switch key {
-		case sessionUp:
+		case menuUp:
 			cursor = max(0, cursor-1)
-		case sessionDown:
+		case menuDown:
 			cursor = min(len(entries)-1, cursor+1)
 		case '\r', '\n':
 			return entries[cursor].id, nil
@@ -82,11 +74,27 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 }
 
 const (
-	sessionUp = 256 + iota
-	sessionDown
+	menuUp = 256 + iota
+	menuDown
 )
 
-func readSessionKey(input io.Reader) (int, error) {
+func openTerminalMenu(input, output *os.File) (func() error, error) {
+	state, err := terminalSettings(input, "-g")
+	if err != nil {
+		return nil, fmt.Errorf("the selector needs an interactive terminal: %w", err)
+	}
+	if _, err := terminalSettings(input, "-icanon", "-echo", "-isig", "min", "1", "time", "0"); err != nil {
+		return nil, err
+	}
+	fmt.Fprint(output, "\x1b[?1049h")
+	return func() error {
+		fmt.Fprint(output, "\x1b[?1049l")
+		_, err := terminalSettings(input, strings.TrimSpace(string(state)))
+		return err
+	}, nil
+}
+
+func readMenuKey(input io.Reader) (int, error) {
 	var data [1]byte
 	readByte := func() (byte, error) {
 		_, err := io.ReadFull(input, data[:])
@@ -103,9 +111,9 @@ func readSessionKey(input io.Reader) (int, error) {
 	direction, err := readByte()
 	switch direction {
 	case 'A':
-		return sessionUp, err
+		return menuUp, err
 	case 'B':
-		return sessionDown, err
+		return menuDown, err
 	default:
 		return 0, err
 	}

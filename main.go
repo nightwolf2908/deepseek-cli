@@ -195,7 +195,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	client := &http.Client{Timeout: 10 * time.Minute}
-	var input <-chan inputLine
+	var input *lineInput
 	var agent *workspaceAgent
 	stopAgent := func() {
 		if agent != nil {
@@ -296,9 +296,28 @@ func run(ctx context.Context) error {
 		return err
 	}
 	var session savedSession
+	resume := func(id string) error {
+		saved, err := store.load(id)
+		if err != nil {
+			return err
+		}
+		if saved.Agent {
+			if err := startAgent(); err != nil {
+				return err
+			}
+		} else if agent != nil {
+			stopAgent()
+		}
+		session = saved
+		fmt.Printf("Resumed session %s.\n", session.ID)
+		if session.Pending {
+			fmt.Println("An agent turn is unfinished. Use /continue or give new instructions.")
+		}
+		return nil
+	}
 	for {
 		fmt.Printf("\n[%s] You> ", mode())
-		line, ok := <-input
+		line, ok := input.next(ctx)
 		if !ok || line.err != nil {
 			fmt.Println()
 			return line.err
@@ -320,10 +339,9 @@ func run(ctx context.Context) error {
 			fmt.Println("/agent        Enter agent mode")
 			fmt.Println("/chat         Return to chat mode")
 			fmt.Println("/new          Start a new conversation")
-			fmt.Println("/sessions     List saved conversations for this directory")
+			fmt.Println("/sessions     Browse saved sessions. Use ↑/↓ to move and d to delete.")
 			fmt.Println("/resume [ID]  Resume a saved conversation (latest by default)")
 			fmt.Println("/continue     Continue an unfinished agent turn")
-			fmt.Println("/delete ID    Delete a saved conversation in this directory")
 			fmt.Println("/exit         Quit")
 			fmt.Println("Ctrl+C        Stop the current turn and return to the prompt")
 			continue
@@ -337,39 +355,22 @@ func run(ctx context.Context) error {
 			continue
 
 		case "/sessions":
-			if err := store.printSessions(os.Stdout); err != nil {
+			selected, err := store.browseSessions(os.Stdin, os.Stdout, func(id string) {
+				if id == session.ID {
+					session = savedSession{}
+				}
+			})
+			if err == nil && selected != "" {
+				err = resume(selected)
+			}
+			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
 			continue
 		case "/resume":
-			saved, err := store.load(argument)
-			if err != nil {
+			if err := resume(argument); err != nil {
 				fmt.Fprintln(os.Stderr, err)
-				continue
 			}
-			if saved.Agent {
-				if err := startAgent(); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					continue
-				}
-			} else if agent != nil {
-				stopAgent()
-			}
-			session = saved
-			fmt.Printf("Resumed session %s.\n", session.ID)
-			if session.Pending {
-				fmt.Println("An agent turn is unfinished. Use /continue or give new instructions.")
-			}
-			continue
-		case "/delete":
-			if err := store.delete(argument); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				continue
-			}
-			if argument == session.ID {
-				session = savedSession{}
-			}
-			fmt.Printf("Deleted session %s.\n", argument)
 			continue
 		case "/continue":
 			if !session.Pending {
@@ -385,6 +386,11 @@ func run(ctx context.Context) error {
 			session = savedSession{}
 			fmt.Println("New conversation.")
 			continue
+		default:
+			if strings.HasPrefix(command, "/") && !strings.Contains(command[1:], "/") {
+				fmt.Println("Unknown command. Type /help for commands.")
+				continue
+			}
 		}
 
 		turn, stop := signal.NotifyContext(ctx, os.Interrupt)
@@ -430,27 +436,61 @@ type inputLine struct {
 	err  error
 }
 
-func scanInput(ctx context.Context, reader io.Reader) <-chan inputLine {
-	lines := make(chan inputLine)
+// Request a line only when the caller needs it so terminal menus can read
+// single keypresses without competing with a background terminal read.
+type lineInput struct {
+	requests chan struct{}
+	lines    chan inputLine
+	pending  bool
+}
+
+func (in *lineInput) next(ctx context.Context) (inputLine, bool) {
+	if !in.pending {
+		select {
+		case <-ctx.Done():
+			return inputLine{err: ctx.Err()}, false
+		case in.requests <- struct{}{}:
+			in.pending = true
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return inputLine{err: ctx.Err()}, false
+	case line, ok := <-in.lines:
+		in.pending = false
+		return line, ok
+	}
+}
+
+func scanInput(ctx context.Context, reader io.Reader) *lineInput {
+	in := &lineInput{requests: make(chan struct{}, 1), lines: make(chan inputLine)}
 	go func() {
-		defer close(lines)
+		defer close(in.lines)
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 64<<10), 8<<20)
-		for scanner.Scan() {
+		for {
 			select {
 			case <-ctx.Done():
 				return
-			case lines <- inputLine{text: scanner.Text()}:
+			case <-in.requests:
 			}
-		}
-		if err := scanner.Err(); err != nil {
+			if !scanner.Scan() {
+				if err := scanner.Err(); err != nil {
+					select {
+					case <-ctx.Done():
+					case in.lines <- inputLine{err: err}:
+					}
+				}
+				return
+			}
 			select {
 			case <-ctx.Done():
-			case lines <- inputLine{err: err}:
+				return
+			case in.lines <- inputLine{text: scanner.Text()}:
 			}
 		}
 	}()
-	return lines
+	return in
 }
 
 func main() {

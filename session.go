@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,23 +154,9 @@ func (s sessionStore) load(id string) (savedSession, error) {
 	return session, nil
 }
 
-func (s sessionStore) printSessions(output io.Writer) error {
-	entries, err := s.entries()
-	if err != nil {
-		return err
-	}
-	if len(entries) == 0 {
-		fmt.Fprintln(output, "No saved conversations in this directory.")
-	}
-	for _, entry := range entries {
-		fmt.Fprintf(output, "%s  %s\n", entry.id, entry.modified.Local().Format("2006-01-02 15:04:05"))
-	}
-	return nil
-}
-
 func (s sessionStore) delete(id string) error {
 	if !validSessionID(id) {
-		return errors.New("usage: /delete ID; use /sessions to see saved IDs")
+		return errors.New("invalid session ID")
 	}
 	if err := s.withWriteLock(func() error { return os.Remove(filepath.Join(s.dir, id+".json")) }); err != nil {
 		return fmt.Errorf("could not delete conversation: %w", err)

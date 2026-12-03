@@ -43,7 +43,7 @@ var agentTools = json.RawMessage(`[
 
 type workspaceAgent struct {
 	root          *os.Root
-	confirmInput  <-chan inputLine
+	confirmInput  *lineInput
 	confirmOutput io.Writer
 	activity      *workingDisplay
 	memory        *agentMemory
@@ -60,7 +60,7 @@ var standardChecks = map[string][]string{
 	"pytest":         {"pytest", "-p", "no:cacheprovider"},
 }
 
-func openWorkspaceAgent(input <-chan inputLine, output io.Writer) (*workspaceAgent, error) {
+func openWorkspaceAgent(input *lineInput, output io.Writer) (*workspaceAgent, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return nil, err
@@ -335,13 +335,11 @@ func (a *workspaceAgent) approve(ctx context.Context, preview string) bool {
 	defer a.activity.start()
 	fmt.Fprintln(a.confirmOutput, terminalText(preview))
 	fmt.Fprint(a.confirmOutput, "Approve? [y/N] ")
-	select {
-	case <-ctx.Done():
+	line, ok := a.confirmInput.next(ctx)
+	if ctx.Err() != nil {
 		fmt.Fprintln(a.confirmOutput)
-		return false
-	case line, ok := <-a.confirmInput:
-		return ok && line.err == nil && ctx.Err() == nil && strings.EqualFold(strings.TrimSpace(line.text), "y")
 	}
+	return ok && line.err == nil && ctx.Err() == nil && strings.EqualFold(strings.TrimSpace(line.text), "y")
 }
 
 func (a *workspaceAgent) runCommand(ctx context.Context, command string) (string, error) {

@@ -393,6 +393,8 @@ func run(ctx context.Context) error {
 				fmt.Fprintf(screen, "%-14s%s\n", option.usage, option.description)
 			}
 			fmt.Fprintln(screen, "Type / to open the command menu. Use ↑/↓ and Enter to select.")
+			fmt.Fprintln(screen, "←/→           Move within the prompt. Backspace and Delete edit at the cursor.")
+			fmt.Fprintln(screen, "Mouse         Select text, then use your terminal's copy shortcut.")
 			fmt.Fprintln(screen, "Ctrl+C        Stop the current turn and return to the prompt")
 			continue
 		case "/agent":

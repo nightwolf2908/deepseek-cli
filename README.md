@@ -37,12 +37,14 @@ El modelo predeterminado es `deepseek-flash`. Usa `/model` para elegir entre Fla
 
 La interfaz interactiva se abre a pantalla completa dentro de la terminal y restaura la vista anterior al salir. Muestra los bloques de código con color. Cuando el prompt vuelve a estar disponible, puedes revisar respuestas largas con la rueda del ratón o con **PgUp / PgDn**. Pulsa **Esc** para volver al final. Las consultas por tubería conservan el texto original.
 
+Usa **← / →** para mover el cursor dentro del prompt y **Retroceso** o **Supr** para editar. Para copiar una respuesta, selecciona el texto con el ratón y usa el atajo de tu terminal, normalmente **Ctrl+Shift+C**.
+
 DeepSeek responde en español por defecto. Puedes pedirle que responda en otro idioma.
 
 - **Chat** responde a tus mensajes. El modelo no puede abrir archivos por su cuenta, ejecutar comandos ni realizar acciones en tu equipo. Si pasas un archivo por una tubería, su contenido forma parte de la consulta.
 - **Agent** lee el `AGENTS.md` del directorio actual, busca y edita archivos del proyecto, aplica parches en varios archivos y consulta el estado y los cambios de Git. También puede generar PDF de texto sencillo sin herramientas externas. Por ejemplo, pídele `Create secretos.pdf containing the word secretos.`
 
-El agente aplica ediciones solicitadas y ejecuta comprobaciones predefinidas de forma automática. Para otros comandos pide confirmación. Los comandos se ejecutan en un sandbox sin red, con el proyecto en solo lectura y un `/tmp` escribible. Las ediciones y la creación de PDF usan las herramientas propias del agente. Las herramientas de shell que están fuera del `PATH` del sandbox pueden estar disponibles en tu terminal normal.
+El agente aplica ediciones solicitadas y ejecuta comprobaciones predefinidas de forma automática. Para otros comandos pide confirmación. Los comandos se ejecutan en un sandbox sin red y el proyecto se monta en solo lectura por defecto. Si un comando necesita guardar un archivo, como un libro `.xlsx`, la aprobación indica que podrá escribir en el directorio desde el que abriste Agent. El archivo queda disponible en ese directorio después de ejecutar el comando. `/tmp` es temporal y se reinicia con cada comando. Las herramientas de shell que están fuera del `PATH` del sandbox pueden estar disponibles en tu terminal normal.
 
 Los mensajes y los resultados de las herramientas que el agente necesita para trabajar se envían a la API de DeepSeek.
 

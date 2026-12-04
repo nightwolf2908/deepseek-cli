@@ -24,6 +24,13 @@ export PATH="$HOME/.local/bin:$PATH"
 
 La primera vez, el programa te pide la clave. La entrada es visible mientras escribes. La clave se guarda con permisos `0600` en `~/.config/deepseek-cli/api-key` y se reutiliza automáticamente. Si tienes configurada la variable `XDG_CONFIG_HOME`, se usa ese directorio como base.
 
+Quien descargue el binario deepseek-linux-amd64 puede instalarlo así, desde la carpeta donde lo descargó:
+
+mkdir -p ~/.local/bin
+install -m 755 deepseek-linux-amd64 ~/.local/bin/deepseek
+
+install copia el archivo, lo renombra a deepseek y le da permisos de ejecución. Después pueden borrar el archivo descargado y el comando seguirá funcionando, siempre que ~/.local/bin esté en su PATH.
+
 ## Uso
 
 ```bash

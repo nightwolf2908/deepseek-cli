@@ -39,6 +39,7 @@ type terminalKeyboard struct {
 	keys          chan keyResult
 	pending       bool
 	transcript    *terminalTranscript
+	acceptsImages func() bool
 }
 
 func keyboardAvailable(input, output *os.File) bool {
@@ -160,7 +161,7 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 	}
 	options := []string{"-icanon", "-echo", "min", "1", "time", "0"}
 	if allowMenu {
-		options = append(options, "-isig")
+		options = append(options, "-isig", "-iexten")
 	}
 	if _, err := terminalSettings(k.input, options...); err != nil {
 		return inputLine{err: err}, false
@@ -194,12 +195,17 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 	offset := 0
 	page := max(1, rows-2)
 	var text []byte
+	var image string
 	cursor, index := 0, 0
 	menuEnabled := allowMenu
 	for {
 		var matches []slashCommand
-		if menuEnabled {
+		if menuEnabled && image == "" {
 			matches = matchingCommands(string(text))
+		}
+		activeLabel := label
+		if image != "" {
+			activeLabel += "{image} "
 		}
 		index = min(index, max(0, len(matches)-1))
 		visibleRows := min(len(matches), max(0, rows-2))
@@ -207,9 +213,9 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 			drawTranscript(k.output, history, offset, rows)
 		} else if visibleRows > 0 {
 			first := max(0, index-visibleRows+1)
-			renderCommandLine(k.output, label, text, cursor, matches[first:first+visibleRows], index-first, columns)
+			renderCommandLine(k.output, activeLabel, text, cursor, matches[first:first+visibleRows], index-first, columns)
 		} else {
-			renderCommandLine(k.output, label, text, cursor, nil, 0, columns)
+			renderCommandLine(k.output, activeLabel, text, cursor, nil, 0, columns)
 		}
 		key, err := k.readKey(ctx)
 		if err != nil {
@@ -271,11 +277,30 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 			cursor = 0
 		case 5:
 			cursor = len(text)
+		case 22:
+			if !allowMenu || k.acceptsImages == nil {
+				continue
+			}
+			var err error
+			if k.acceptsImages() {
+				var pasted string
+				pasted, err = clipboardImage(ctx)
+				if err == nil {
+					image = pasted
+				}
+			} else {
+				err = fmt.Errorf("select deepseek-flash with /model to attach images")
+			}
+			if err != nil {
+				fmt.Fprintf(k.output, "\r\x1b[J%s\n", terminalText(err.Error()))
+			}
 		case 21:
-			text, cursor, index = nil, 0, 0
+			text, cursor, index, image = nil, 0, 0, ""
 			menuEnabled = allowMenu
 		case 8, 127:
-			if cursor > 0 {
+			if cursor == 0 && image != "" {
+				image = ""
+			} else if cursor > 0 {
 				_, size := utf8.DecodeLastRune(text[:cursor])
 				text = slices.Delete(text, cursor-size, cursor)
 				cursor -= size
@@ -321,9 +346,9 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 				menuEnabled = false
 				continue
 			}
-			renderCommandLine(k.output, label, text, cursor, nil, 0, columns)
+			renderCommandLine(k.output, activeLabel, text, cursor, nil, 0, columns)
 			fmt.Fprintln(k.output)
-			return inputLine{text: string(text)}, true
+			return inputLine{text: string(text), image: image}, true
 		default:
 			if key >= 32 && len(text) < 8<<20 {
 				text = slices.Insert(text, cursor, key)

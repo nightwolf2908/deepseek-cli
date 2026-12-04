@@ -120,7 +120,7 @@ func (a *workspaceAgent) respond(ctx context.Context, client *http.Client, url, 
 		}
 		messages := append([]message{{Role: "system", Content: system}}, history[memory.Through:]...)
 		res, err := requestAgent(ctx, client, url, key, io.Discard, map[string]any{
-			"model": model, "messages": messages, "tools": agentTools,
+			"model": model, "messages": completionMessages(model, messages), "tools": agentTools,
 			"thinking": map[string]string{"type": "disabled"},
 		})
 		if err != nil {

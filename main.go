@@ -76,6 +76,7 @@ func writePrivateFile(dir, path string, data []byte) error {
 type message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
+	Image      string     `json:"image,omitempty"`
 	ToolCalls  []toolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
@@ -95,10 +96,10 @@ type apiError struct {
 
 func complete(ctx context.Context, client *http.Client, url, key, model string, history []message, output io.Writer) (string, error) {
 	res, err := requestCompletion(ctx, client, url, key, "text/event-stream", struct {
-		Model    string    `json:"model"`
-		Messages []message `json:"messages"`
-		Stream   bool      `json:"stream"`
-	}{model, history, true})
+		Model    string              `json:"model"`
+		Messages []completionMessage `json:"messages"`
+		Stream   bool                `json:"stream"`
+	}{model, completionMessages(model, history), true})
 	if err != nil {
 		return "", err
 	}
@@ -275,7 +276,7 @@ func run(ctx context.Context) error {
 		chatHistory := []message{{Role: "system", Content: responseLanguage}}
 		for _, entry := range history {
 			if entry.Role != "tool" && entry.Content != "" {
-				chatHistory = append(chatHistory, message{Role: entry.Role, Content: entry.Content})
+				chatHistory = append(chatHistory, message{Role: entry.Role, Content: entry.Content, Image: entry.Image})
 			}
 		}
 		answer, err := complete(ctx, client, endpoint, key, *model, chatHistory, output)
@@ -316,6 +317,7 @@ func run(ctx context.Context) error {
 	if terminalUI {
 		keyboard = newTerminalKeyboard(ctx, os.Stdin, os.Stdout)
 		keyboard.transcript = transcript
+		keyboard.acceptsImages = func() bool { return supportsImages(*model) }
 	} else {
 		input = scanInput(ctx, os.Stdin)
 	}
@@ -382,10 +384,19 @@ func run(ctx context.Context) error {
 			return line.err
 		}
 		if transcript != nil {
+			if line.image != "" {
+				promptLabel += "{image} "
+			}
 			fmt.Fprintf(&transcript.history, "\x1b[96;1m%s\x1b[0m%s\n", promptLabel, terminalText(line.text))
 		}
 		prompt := strings.TrimSpace(line.text)
 		command, _, _ := strings.Cut(prompt, " ")
+		if line.image != "" {
+			command = "\x00"
+			if prompt == "" {
+				prompt = "Describe esta imagen."
+			}
+		}
 		switch command {
 		case "":
 			continue
@@ -402,6 +413,7 @@ func run(ctx context.Context) error {
 			fmt.Fprintln(screen, "Type / to open the command menu. Use ↑/↓ and Enter to select.")
 			fmt.Fprintln(screen, "←/→           Move within the prompt. Backspace and Delete edit at the cursor.")
 			fmt.Fprintln(screen, "Mouse         Select text, then use your terminal's copy shortcut.")
+			fmt.Fprintln(screen, "Ctrl+V        Attach a clipboard image with deepseek-flash.")
 			fmt.Fprintln(screen, "Ctrl+C        Stop the current turn and return to the prompt")
 			continue
 		case "/agent":
@@ -467,7 +479,7 @@ func run(ctx context.Context) error {
 		} else if agent == nil {
 			fmt.Fprint(screen, "DeepSeek> ")
 		}
-		pending := append(session.Messages, message{Role: "user", Content: prompt})
+		pending := append(session.Messages, message{Role: "user", Content: prompt, Image: line.image})
 		if agent != nil {
 			agent.memory = &session.Memory
 			agent.checkpoint = func(history []message) error {
@@ -502,8 +514,9 @@ func run(ctx context.Context) error {
 }
 
 type inputLine struct {
-	text string
-	err  error
+	text  string
+	image string
+	err   error
 }
 
 // Request a line only when the caller needs it so terminal menus can read

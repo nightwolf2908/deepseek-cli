@@ -48,6 +48,8 @@ Usa **← / →** para mover el cursor dentro del prompt y **Retroceso** o **Sup
 
 DeepSeek responde en español por defecto. Puedes pedirle que responda en otro idioma.
 
+Con `deepseek-flash`, copia una imagen y pulsa **Ctrl+V** en el prompt. Verás `{image}` antes del texto. Pulsa **Enter** para enviarla o **Retroceso** al principio del texto para quitarla. Se admite una imagen PNG, JPEG, WebP o GIF por mensaje. El pegado usa `wl-paste` en Wayland o `xclip` en X11. Las imágenes enviadas se guardan con la conversación local.
+
 - **Chat** responde a tus mensajes. El modelo no puede abrir archivos por su cuenta, ejecutar comandos ni realizar acciones en tu equipo. Si pasas un archivo por una tubería, su contenido forma parte de la consulta.
 - **Agent** lee el `AGENTS.md` del directorio actual, busca y edita archivos del proyecto, aplica parches en varios archivos y consulta el estado y los cambios de Git. También puede generar PDF de texto sencillo sin herramientas externas. Por ejemplo, pídele `Create secretos.pdf containing the word secretos.`
 

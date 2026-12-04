@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,17 +22,17 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 		fmt.Fprintln(output, sessionMenuKeys)
 		return "", nil
 	}
-	closeMenu, err := openTerminalMenu(input, output)
+	menu, err := openTerminalMenu(input, output)
 	if err != nil {
 		return "", err
 	}
-	defer func() { err = errors.Join(err, closeMenu()) }()
+	defer func() { err = errors.Join(err, menu.close()) }()
 
 	cursor := 0
 	confirm := false
 	status := ""
 	for {
-		renderSessionMenu(output, entries, cursor, confirm, status)
+		renderSessionMenu(menu, entries, cursor, confirm, status)
 		key, err := readMenuKey(input)
 		if err != nil {
 			return "", err
@@ -78,7 +79,19 @@ const (
 	menuDown
 )
 
-func openTerminalMenu(input, output *os.File) (func() error, error) {
+type terminalMenu struct {
+	input, output *os.File
+	state         string
+	width, height int
+	lines         int
+}
+
+type menuLine struct {
+	text     string
+	selected bool
+}
+
+func openTerminalMenu(input, output *os.File) (*terminalMenu, error) {
 	state, err := terminalSettings(input, "-g")
 	if err != nil {
 		return nil, fmt.Errorf("the selector needs an interactive terminal: %w", err)
@@ -86,12 +99,50 @@ func openTerminalMenu(input, output *os.File) (func() error, error) {
 	if _, err := terminalSettings(input, "-icanon", "-echo", "-isig", "min", "1", "time", "0"); err != nil {
 		return nil, err
 	}
-	fmt.Fprint(output, "\x1b[?1049h")
-	return func() error {
-		fmt.Fprint(output, "\x1b[?1049l")
-		_, err := terminalSettings(input, strings.TrimSpace(string(state)))
-		return err
-	}, nil
+	menu := &terminalMenu{input: input, output: output, state: strings.TrimSpace(string(state)), width: 80, height: 24}
+	if viewport, err := terminalSettings(input, "size"); err == nil {
+		fields := strings.Fields(string(viewport))
+		if len(fields) == 2 {
+			if height, err := strconv.Atoi(fields[0]); err == nil && height > 0 {
+				menu.height = height
+			}
+			if width, err := strconv.Atoi(fields[1]); err == nil && width > 0 {
+				menu.width = width
+			}
+		}
+	}
+	return menu, nil
+}
+
+func (m *terminalMenu) erase() {
+	if m.lines > 1 {
+		fmt.Fprintf(m.output, "\x1b[%dA", m.lines-1)
+	}
+	fmt.Fprint(m.output, "\r\x1b[J")
+}
+
+func (m *terminalMenu) draw(lines []menuLine) {
+	m.erase()
+	lines = lines[:min(len(lines), m.height)]
+	for i, line := range lines {
+		if i > 0 {
+			fmt.Fprint(m.output, "\r\n")
+		}
+		text := []rune(line.text)
+		text = text[:min(len(text), max(1, m.width-3))]
+		if line.selected {
+			fmt.Fprintf(m.output, "› \x1b[7m%s\x1b[0m", string(text))
+		} else {
+			fmt.Fprint(m.output, string(text))
+		}
+	}
+	m.lines = len(lines)
+}
+
+func (m *terminalMenu) close() error {
+	m.erase()
+	_, err := terminalSettings(m.input, m.state)
+	return err
 }
 
 func readMenuKey(input io.Reader) (int, error) {
@@ -119,27 +170,25 @@ func readMenuKey(input io.Reader) (int, error) {
 	}
 }
 
-func renderSessionMenu(output *os.File, entries []sessionEntry, cursor int, confirm bool, status string) {
-	const pageSize = 10
-	fmt.Fprint(output, "\x1b[H\x1b[2JSaved sessions\n")
-	fmt.Fprintln(output, sessionMenuKeys)
-	fmt.Fprintln(output)
+func renderSessionMenu(menu *terminalMenu, entries []sessionEntry, cursor int, confirm bool, status string) {
+	pageSize := max(1, min(10, menu.height-5))
+	rows := []menuLine{{text: "Saved sessions"}, {text: sessionMenuKeys}, {}}
 	if len(entries) == 0 {
-		fmt.Fprintln(output, "No saved conversations. Press q to go back.")
+		rows = append(rows, menuLine{text: "No saved conversations. Press q to go back."})
 	}
 	start := cursor / pageSize * pageSize
 	for i := start; i < min(start+pageSize, len(entries)); i++ {
 		entry := entries[i]
 		line := fmt.Sprintf("%s  %s", entry.title, entry.modified.Local().Format("2006-01-02 15:04"))
-		if i == cursor {
-			fmt.Fprintf(output, "› \x1b[7m%s\x1b[0m\n", line)
-		} else {
-			fmt.Fprintf(output, "  %s\n", line)
+		if i != cursor {
+			line = "  " + line
 		}
+		rows = append(rows, menuLine{text: line, selected: i == cursor})
 	}
 	if confirm {
-		fmt.Fprintf(output, "\nDelete %q? [y/N]\n", entries[cursor].title)
+		rows = append(rows, menuLine{}, menuLine{text: fmt.Sprintf("Delete %q? [y/N]", entries[cursor].title)})
 	} else if status != "" {
-		fmt.Fprintln(output, "\n"+status)
+		rows = append(rows, menuLine{}, menuLine{text: status})
 	}
+	menu.draw(rows)
 }

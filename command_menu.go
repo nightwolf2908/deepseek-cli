@@ -37,6 +37,7 @@ type terminalKeyboard struct {
 	requests      chan struct{}
 	keys          chan keyResult
 	pending       bool
+	transcript    *terminalTranscript
 }
 
 func keyboardAvailable(input, output *os.File) bool {
@@ -102,22 +103,52 @@ func (k *terminalKeyboard) readKey(ctx context.Context) (byte, error) {
 	}
 }
 
-func (k *terminalKeyboard) readEscape(ctx context.Context) byte {
-	escape, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+const (
+	scrollUp = 256 + iota
+	scrollDown
+	pageUp
+	pageDown
+	mouseEvent
+)
+
+func (k *terminalKeyboard) readEscape(ctx context.Context) int {
+	escape, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	prefix, err := k.readKey(escape)
 	if err != nil || prefix != '[' && prefix != 'O' {
 		return 0
 	}
-	for {
+	var params strings.Builder
+	for params.Len() < 32 {
 		key, err := k.readKey(escape)
 		if err != nil {
 			return 0
 		}
 		if key >= '@' && key <= '~' {
-			return key
+			switch {
+			case (key == 'M' || key == 'm') && strings.HasPrefix(params.String(), "<"):
+				button, _, _ := strings.Cut(params.String()[1:], ";")
+				code, err := strconv.Atoi(button)
+				if err == nil && key == 'M' {
+					if code&^28 == 64 {
+						return scrollUp
+					}
+					if code&^28 == 65 {
+						return scrollDown
+					}
+				}
+				return mouseEvent
+			case key == '~' && params.String() == "5":
+				return pageUp
+			case key == '~' && params.String() == "6":
+				return pageDown
+			default:
+				return int(key)
+			}
 		}
+		params.WriteByte(key)
 	}
+	return 0
 }
 
 func matchingCommands(text string) []slashCommand {
@@ -164,6 +195,14 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 		}
 	}()
 
+	scrollable := allowMenu && k.transcript != nil
+	if scrollable {
+		fmt.Fprint(k.output, "\x1b[?1000h\x1b[?1006h")
+		defer fmt.Fprint(k.output, "\x1b[?1006l\x1b[?1000l")
+	}
+	var history []string
+	offset := 0
+	page := max(1, rows-2)
 	var text []byte
 	index := 0
 	menuEnabled := allowMenu
@@ -174,7 +213,9 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 		}
 		index = min(index, max(0, len(matches)-1))
 		visibleRows := min(len(matches), max(0, rows-2))
-		if visibleRows > 0 {
+		if offset > 0 {
+			drawTranscript(k.output, history, offset, rows)
+		} else if visibleRows > 0 {
 			first := max(0, index-visibleRows+1)
 			renderCommandLine(k.output, label, text, matches[first:first+visibleRows], index-first, columns)
 		} else {
@@ -187,6 +228,43 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 				return inputLine{}, false
 			}
 			return inputLine{err: err}, false
+		}
+		event := int(key)
+		if key == 27 {
+			event = k.readEscape(ctx)
+			if scrollable {
+				delta := 0
+				switch event {
+				case scrollUp:
+					delta = 4
+				case scrollDown:
+					delta = -4
+				case pageUp:
+					delta = page
+				case pageDown:
+					delta = -page
+				case mouseEvent:
+					continue
+				}
+				if delta != 0 {
+					if history == nil {
+						history = k.transcript.wrap(columns)
+					}
+					previous := offset
+					offset = min(max(0, len(history)-page), max(0, offset+delta))
+					if previous > 0 && offset == 0 {
+						drawTranscript(k.output, history, 0, rows)
+					}
+					continue
+				}
+			}
+		}
+		if offset > 0 {
+			offset = 0
+			drawTranscript(k.output, history, 0, rows)
+			if key == 27 {
+				continue
+			}
 		}
 		switch key {
 		case 3:
@@ -208,7 +286,7 @@ func (k *terminalKeyboard) readLine(ctx context.Context, label string, allowMenu
 				menuEnabled = allowMenu
 			}
 		case 27:
-			switch k.readEscape(ctx) {
+			switch event {
 			case 'A':
 				index = max(0, index-1)
 			case 'B':
@@ -243,7 +321,7 @@ func renderCommandLine(w io.Writer, label string, text []byte, matches []slashCo
 	if len(visible) > available {
 		visible = visible[len(visible)-available:]
 	}
-	fmt.Fprintf(w, "\r\x1b[J%s%s", label, string(visible))
+	fmt.Fprintf(w, "\r\x1b[J\x1b[96;1m%s\x1b[0m%s", label, string(visible))
 	if len(matches) == 0 {
 		return
 	}

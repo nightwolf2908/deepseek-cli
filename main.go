@@ -204,13 +204,18 @@ func run(ctx context.Context) error {
 	}
 	interactive := flag.NArg() == 0 && inputInfo.Mode()&os.ModeCharDevice != 0
 	terminalUI := interactive && keyboardAvailable(os.Stdin, os.Stdout)
-	if terminalUI {
-		fmt.Print("\x1b[2J\x1b[H", welcomeArt, "\n")
-	}
-
 	key, err := readAPIKey()
 	if err != nil {
 		return err
+	}
+	var screen io.Writer = os.Stdout
+	var notices io.Writer = os.Stderr
+	var transcript *terminalTranscript
+	if terminalUI {
+		fmt.Print("\x1b[?1049h\x1b[2J\x1b[H")
+		defer fmt.Print("\x1b[0m\x1b[?25h\x1b[?1049l")
+		transcript = &terminalTranscript{output: os.Stdout}
+		screen, notices = transcript, transcript
 	}
 	client := &http.Client{Timeout: 10 * time.Minute}
 	var input *lineInput
@@ -221,9 +226,9 @@ func run(ctx context.Context) error {
 			agent.root.Close()
 			agent = nil
 		}
-		fmt.Fprintln(os.Stderr, "Chat mode.")
+		fmt.Fprintln(notices, "Chat mode.")
 	}
-	startAgent := func() error {
+	startAgent := func(announce bool) error {
 		if agent != nil {
 			return nil
 		}
@@ -233,11 +238,13 @@ func run(ctx context.Context) error {
 		}
 		opened.keyboard = keyboard
 		agent = opened
-		fmt.Fprintln(os.Stderr, "Agent mode. Edits and standard checks run automatically. Tool results are sent to DeepSeek.")
+		if announce {
+			fmt.Fprintln(notices, "Agent mode. Edits and standard checks run automatically. Tool results are sent to DeepSeek.")
+		}
 		return nil
 	}
 	if *agentMode {
-		if err := startAgent(); err != nil {
+		if err := startAgent(!terminalUI); err != nil {
 			return err
 		}
 	}
@@ -248,21 +255,27 @@ func run(ctx context.Context) error {
 	}()
 
 	send := func(ctx context.Context, history []message) ([]message, error) {
+		var output io.Writer = os.Stdout
+		if terminalUI {
+			rich := &terminalAnswer{output: screen}
+			defer rich.finish()
+			output = rich
+		}
 		if agent != nil {
 			info, _ := os.Stderr.Stat()
 			agent.activity = &workingDisplay{output: os.Stderr, animate: info != nil && info.Mode()&os.ModeCharDevice != 0}
 			agent.activity.start()
 			defer agent.activity.stop()
-			return agent.respond(ctx, client, endpoint, key, *model, history, os.Stdout)
+			return agent.respond(ctx, client, endpoint, key, *model, history, output)
 		}
-		chatHistory := []message{{Role: "system", Content: "Respond in English."}}
+		chatHistory := []message{{Role: "system", Content: responseLanguage}}
 		for _, entry := range history {
 			if entry.Role != "tool" && entry.Content != "" {
 				chatHistory = append(chatHistory, message{Role: entry.Role, Content: entry.Content})
 			}
 		}
-		answer, err := complete(ctx, client, endpoint, key, *model, chatHistory, os.Stdout)
-		fmt.Fprintln(os.Stdout)
+		answer, err := complete(ctx, client, endpoint, key, *model, chatHistory, output)
+		fmt.Fprintln(output)
 		return append(history, message{Role: "assistant", Content: answer}), err
 	}
 
@@ -298,6 +311,7 @@ func run(ctx context.Context) error {
 
 	if terminalUI {
 		keyboard = newTerminalKeyboard(ctx, os.Stdin, os.Stdout)
+		keyboard.transcript = transcript
 	} else {
 		input = scanInput(ctx, os.Stdin)
 	}
@@ -311,7 +325,16 @@ func run(ctx context.Context) error {
 		}
 		return "Chat"
 	}
-	fmt.Printf("DeepSeek · %s mode · %s\nConversations are saved locally. Type /help for commands.\n", mode(), *model)
+	if terminalUI {
+		fmt.Fprintf(screen, "\x1b[48;5;24m\x1b[97;1m  DeepSeek  ·  %s mode  ·  %s\x1b[K\x1b[0m\n\n", mode(), terminalText(*model))
+		fmt.Fprintf(screen, "\x1b[96m%s\x1b[0m\n", welcomeArt)
+		fmt.Fprintln(screen, "Type / for commands · Mouse wheel or PgUp/PgDn to scroll.")
+		if agent != nil {
+			fmt.Fprintln(screen, "Agent tool results are sent to DeepSeek.")
+		}
+	} else {
+		fmt.Fprintf(screen, "DeepSeek · %s mode · %s\nConversations are saved locally. Type /help for commands.\n", mode(), *model)
+	}
 	store, err := openSessionStore()
 	if err != nil {
 		return err
@@ -323,16 +346,16 @@ func run(ctx context.Context) error {
 			return err
 		}
 		if saved.Agent {
-			if err := startAgent(); err != nil {
+			if err := startAgent(true); err != nil {
 				return err
 			}
 		} else if agent != nil {
 			stopAgent()
 		}
 		session = saved
-		fmt.Printf("Resumed: %s\n", shortSessionTitle(session.Title))
+		fmt.Fprintf(screen, "Resumed: %s\n", shortSessionTitle(session.Title))
 		if session.Pending {
-			fmt.Println("An agent turn is unfinished. Use /continue or give new instructions.")
+			fmt.Fprintln(screen, "An agent turn is unfinished. Use /continue or give new instructions.")
 		}
 		return nil
 	}
@@ -341,15 +364,18 @@ func run(ctx context.Context) error {
 		var line inputLine
 		var ok bool
 		if keyboard != nil {
-			fmt.Println()
+			fmt.Fprintln(screen)
 			line, ok = keyboard.readLine(ctx, promptLabel, true)
 		} else {
-			fmt.Print("\n" + promptLabel)
+			fmt.Fprint(screen, "\n"+promptLabel)
 			line, ok = input.next(ctx)
 		}
 		if !ok || line.err != nil {
-			fmt.Println()
+			fmt.Fprintln(screen)
 			return line.err
+		}
+		if transcript != nil {
+			fmt.Fprintf(&transcript.history, "\x1b[96;1m%s\x1b[0m%s\n", promptLabel, terminalText(line.text))
 		}
 		prompt := strings.TrimSpace(line.text)
 		command, _, _ := strings.Cut(prompt, " ")
@@ -359,19 +385,19 @@ func run(ctx context.Context) error {
 		case "/exit":
 			return nil
 		case "/help":
-			fmt.Printf("\nCurrent mode: %s\n\n", mode())
-			fmt.Println("Chat   Answers your messages. It cannot run commands, access your files, or take actions on your computer.")
-			fmt.Println("Agent  Can read and edit the current project and run commands in a sandbox.")
-			fmt.Println()
+			fmt.Fprintf(screen, "\nCurrent mode: %s\n\n", mode())
+			fmt.Fprintln(screen, "Chat   Answers your messages. It cannot run commands, access your files, or take actions on your computer.")
+			fmt.Fprintln(screen, "Agent  Can read and edit the current project, run sandboxed commands, and search the web.")
+			fmt.Fprintln(screen)
 			for _, option := range slashCommands {
-				fmt.Printf("%-14s%s\n", option.usage, option.description)
+				fmt.Fprintf(screen, "%-14s%s\n", option.usage, option.description)
 			}
-			fmt.Println("Type / to open the command menu. Use ↑/↓ and Enter to select.")
-			fmt.Println("Ctrl+C        Stop the current turn and return to the prompt")
+			fmt.Fprintln(screen, "Type / to open the command menu. Use ↑/↓ and Enter to select.")
+			fmt.Fprintln(screen, "Ctrl+C        Stop the current turn and return to the prompt")
 			continue
 		case "/agent":
-			if err := startAgent(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
+			if err := startAgent(true); err != nil {
+				fmt.Fprintln(notices, err)
 			}
 			continue
 		case "/chat":
@@ -380,10 +406,10 @@ func run(ctx context.Context) error {
 		case "/model":
 			selected, err := selectModel(os.Stdin, os.Stdout, *model)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				fmt.Fprintln(notices, err)
 			} else if selected != "" {
 				*model = selected
-				fmt.Printf("Model: %s\n", *model)
+				fmt.Fprintf(screen, "Model: %s\n", *model)
 			}
 			continue
 
@@ -397,33 +423,37 @@ func run(ctx context.Context) error {
 				err = resume(selected)
 			}
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				fmt.Fprintln(notices, err)
 			}
 			continue
 		case "/continue":
 			if !session.Pending {
-				fmt.Println("There is no unfinished agent turn in this session.")
+				fmt.Fprintln(screen, "There is no unfinished agent turn in this session.")
 				continue
 			}
-			if err := startAgent(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
+			if err := startAgent(true); err != nil {
+				fmt.Fprintln(notices, err)
 				continue
 			}
 			prompt = "Continue the unfinished task from the saved progress. Inspect the current state before retrying any operation whose outcome is unknown."
 		case "/new":
 			session = savedSession{}
-			fmt.Println("New conversation.")
+			fmt.Fprintln(screen, "New conversation.")
 			continue
 		default:
 			if strings.HasPrefix(command, "/") && !strings.Contains(command[1:], "/") {
-				fmt.Println("Unknown command. Type /help for commands.")
+				fmt.Fprintln(screen, "Unknown command. Type /help for commands.")
 				continue
 			}
 		}
 
 		turn, stop := signal.NotifyContext(ctx, os.Interrupt)
-		if agent == nil {
-			fmt.Print("DeepSeek> ")
+		if terminalUI {
+			if agent == nil {
+				fmt.Fprint(screen, "\x1b[96;1mDeepSeek\x1b[0m\n")
+			}
+		} else if agent == nil {
+			fmt.Fprint(screen, "DeepSeek> ")
 		}
 		pending := append(session.Messages, message{Role: "user", Content: prompt})
 		if agent != nil {
@@ -437,12 +467,12 @@ func run(ctx context.Context) error {
 		canceled := turn.Err() != nil
 		stop()
 		if canceled {
-			fmt.Fprintln(os.Stderr, "\nTurn stopped. You can give new instructions now.")
+			fmt.Fprintln(notices, "\nTurn stopped. You can give new instructions now.")
 			if agent == nil {
 				continue
 			}
 		} else if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(notices, err)
 			if agent == nil {
 				continue
 			}
@@ -451,10 +481,10 @@ func run(ctx context.Context) error {
 		session.Agent = agent != nil
 		session.Pending = agent != nil && (canceled || err != nil)
 		if session.Pending {
-			fmt.Fprintln(os.Stderr, "Use /continue to pick up this agent turn.")
+			fmt.Fprintln(notices, "Use /continue to pick up this agent turn.")
 		}
 		if err := store.save(&session); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(notices, err)
 		}
 	}
 }

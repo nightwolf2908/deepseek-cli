@@ -35,12 +35,18 @@ cat build.log | deepseek "Summarize the build errors"
 
 El modelo predeterminado es `deepseek-flash`. Usa `/model` para elegir entre Flash y Pro durante la ejecución. El prompt indica si estás en `[Chat]` o `[Agent]`.
 
+La interfaz interactiva se abre a pantalla completa dentro de la terminal y restaura la vista anterior al salir. Muestra los bloques de código con color. Cuando el prompt vuelve a estar disponible, puedes revisar respuestas largas con la rueda del ratón o con **PgUp / PgDn**. Pulsa **Esc** para volver al final. Las consultas por tubería conservan el texto original.
+
+DeepSeek responde en español por defecto. Puedes pedirle que responda en otro idioma.
+
 - **Chat** responde a tus mensajes. El modelo no puede abrir archivos por su cuenta, ejecutar comandos ni realizar acciones en tu equipo. Si pasas un archivo por una tubería, su contenido forma parte de la consulta.
 - **Agent** lee el `AGENTS.md` del directorio actual, busca y edita archivos del proyecto, aplica parches en varios archivos y consulta el estado y los cambios de Git. También puede generar PDF de texto sencillo sin herramientas externas. Por ejemplo, pídele `Create secretos.pdf containing the word secretos.`
 
 El agente aplica ediciones solicitadas y ejecuta comprobaciones predefinidas de forma automática. Para otros comandos pide confirmación. Los comandos se ejecutan en un sandbox sin red, con el proyecto en solo lectura y un `/tmp` escribible. Las ediciones y la creación de PDF usan las herramientas propias del agente. Las herramientas de shell que están fuera del `PATH` del sandbox pueden estar disponibles en tu terminal normal.
 
 Los mensajes y los resultados de las herramientas que el agente necesita para trabajar se envían a la API de DeepSeek.
+
+En Agent también puedes pedirle que busque información actual. Por ejemplo, `Busca en la web las últimas novedades de Go y cita las fuentes oficiales`. La búsqueda usa la misma clave y llama a la API Search de DeepSeek, que puede generar un cargo por consulta exitosa. [Documentación de Search & Fetch](https://api-docs.deepseek.com/guides/search/)
 
 ## Comandos
 

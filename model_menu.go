@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 )
@@ -10,22 +9,25 @@ import (
 var deepSeekModels = []string{"deepseek-flash", "deepseek-v4-pro"}
 
 func selectModel(input, output *os.File, current string) (selected string, err error) {
-	closeMenu, err := openTerminalMenu(input, output)
+	menu, err := openTerminalMenu(input, output)
 	if err != nil {
 		return "", err
 	}
-	defer func() { err = errors.Join(err, closeMenu()) }()
+	defer func() { err = errors.Join(err, menu.close()) }()
 
 	cursor := max(0, slices.Index(deepSeekModels, current))
 	for {
-		fmt.Fprintf(output, "\x1b[H\x1b[2JDeepSeek models\nCurrent: %s\n\n↑/↓ Move  ·  Enter Select  ·  q Back\n\n", terminalText(current))
-		for i, model := range deepSeekModels {
-			if i == cursor {
-				fmt.Fprintf(output, "› \x1b[7m%s\x1b[0m\n", model)
-			} else {
-				fmt.Fprintf(output, "  %s\n", model)
-			}
+		rows := []menuLine{
+			{text: "DeepSeek models"}, {text: "Current: " + terminalText(current)}, {},
+			{text: "↑/↓ Move  ·  Enter Select  ·  q Back"}, {},
 		}
+		for i, model := range deepSeekModels {
+			if i != cursor {
+				model = "  " + model
+			}
+			rows = append(rows, menuLine{text: model, selected: i == cursor})
+		}
+		menu.draw(rows)
 		key, err := readMenuKey(input)
 		if err != nil {
 			return "", err

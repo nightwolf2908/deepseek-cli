@@ -39,7 +39,7 @@ var agentTools = json.RawMessage(`[
 	{"type":"function","function":{"name":"search_web","description":"Search the public web using DeepSeek. Use for current information or when asked to look online. Provide a concise public search query (1–128 characters) and cite relevant returned URLs. Never include private project data or credentials in the query.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
 	{"type":"function","function":{"name":"git_status","description":"Show the Git status of the current project.","parameters":{"type":"object","properties":{}}}},
 	{"type":"function","function":{"name":"git_diff","description":"Show the current project's unstaged diff or staged diff.","parameters":{"type":"object","properties":{"staged":{"type":"boolean"}}}}},
-	{"type":"function","function":{"name":"run_command","description":"Run a command in an offline sandbox. The project is read-only by default. Set write_project=true when the requested command must save or change a file under /project; this requires approval. Use /tmp for temporary output only, since it is fresh for each command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"write_project":{"type":"boolean"}},"required":["command"]}}}
+	{"type":"function","function":{"name":"run_command","description":"Run a command in an offline sandbox. The project is read-only by default. Set write_project=true when the requested command must save or change a file under /project; this requires write access for the current Agent session. Use /tmp for temporary output only, since it is fresh for each command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"write_project":{"type":"boolean"}},"required":["command"]}}}
 ]`)
 
 type workspaceAgent struct {
@@ -50,7 +50,16 @@ type workspaceAgent struct {
 	activity      *workingDisplay
 	memory        *agentMemory
 	checkpoint    func([]message) error
+	shellAccess   shellAccess
 }
+
+type shellAccess uint8
+
+const (
+	shellUnapproved shellAccess = iota
+	shellReadOnly
+	shellWritable
+)
 
 var standardChecks = map[string][]string{
 	"pwd":            {"/bin/pwd"},
@@ -101,6 +110,7 @@ func (a *workspaceAgent) respond(ctx context.Context, client *http.Client, url, 
 		if err := ctx.Err(); err != nil {
 			return history, err
 		}
+		a.activity.describe("Preparing the response")
 		if err := memory.compact(ctx, client, url, key, model, history, io.Discard); err != nil {
 			return history, err
 		}
@@ -157,6 +167,7 @@ func (a *workspaceAgent) respond(ctx context.Context, client *http.Client, url, 
 			if err := save(history); err != nil {
 				return history, err
 			}
+			a.activity.describe(toolActivity(call.Function.Name))
 			result, err := a.execute(ctx, client, key, call)
 			if err != nil {
 				result = "Error: " + err.Error()
@@ -168,6 +179,25 @@ func (a *workspaceAgent) respond(ctx context.Context, client *http.Client, url, 
 		}
 	}
 	return history, errors.New("reached 48 agent steps; use /continue to keep working")
+}
+
+func toolActivity(name string) string {
+	switch name {
+	case "search_web":
+		return "Searching the web"
+	case "search_text", "list_files", "read_file":
+		return "Reviewing project files"
+	case "git_status", "git_diff":
+		return "Checking repository changes"
+	case "edit_file", "apply_patch":
+		return "Updating project files"
+	case "create_pdf":
+		return "Creating a PDF"
+	case "run_command":
+		return "Running a project command"
+	default:
+		return "Working on the task"
+	}
 }
 
 func terminalText(text string) string {
@@ -340,7 +370,7 @@ func (a *workspaceAgent) approve(ctx context.Context, preview string) bool {
 	a.activity.stop()
 	defer a.activity.start()
 	fmt.Fprintln(a.confirmOutput, terminalText(preview))
-	const label = "Approve? [y/N] "
+	const label = "Allow for this Agent session? [y/N] "
 	var line inputLine
 	var ok bool
 	if a.keyboard != nil {
@@ -364,19 +394,24 @@ func (a *workspaceAgent) runCommand(ctx context.Context, command string, writePr
 		return "", errors.New("commands require Bubblewrap (bwrap)")
 	}
 	mount := "--ro-bind"
+	access := shellReadOnly
 	preview := fmt.Sprintf("Run in the sandbox with a read-only project and no network:\n%q", command)
 	if writeProject {
 		mount = "--bind"
+		access = shellWritable
 		preview = fmt.Sprintf("Run with write access to %q (mounted at /project), without network access:\n%q", a.root.Name(), command)
 	}
 	program := []string{"/bin/sh", "-c", command}
 	if check, ok := standardChecks[strings.TrimSpace(command)]; ok && !writeProject {
 		program = check
-	} else if !a.approve(ctx, preview) {
-		if err := ctx.Err(); err != nil {
-			return "", err
+	} else if a.shellAccess < access {
+		if !a.approve(ctx, preview) {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return "Command declined or no terminal available.", nil
 		}
-		return "Command declined or no terminal available.", nil
+		a.shellAccess = access
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

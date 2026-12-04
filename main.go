@@ -264,6 +264,10 @@ func run(ctx context.Context) error {
 		if agent != nil {
 			info, _ := os.Stderr.Stat()
 			agent.activity = &workingDisplay{output: os.Stderr, animate: info != nil && info.Mode()&os.ModeCharDevice != 0}
+			if terminalUI {
+				fmt.Fprintln(screen)
+			}
+			agent.activity.describe("Preparing the response")
 			agent.activity.start()
 			defer agent.activity.stop()
 			return agent.respond(ctx, client, endpoint, key, *model, history, output)
@@ -353,6 +357,9 @@ func run(ctx context.Context) error {
 			stopAgent()
 		}
 		session = saved
+		if agent != nil {
+			agent.shellAccess = shellUnapproved
+		}
 		fmt.Fprintf(screen, "Resumed: %s\n", shortSessionTitle(session.Title))
 		if session.Pending {
 			fmt.Fprintln(screen, "An agent turn is unfinished. Use /continue or give new instructions.")
@@ -440,6 +447,9 @@ func run(ctx context.Context) error {
 			prompt = "Continue the unfinished task from the saved progress. Inspect the current state before retrying any operation whose outcome is unknown."
 		case "/new":
 			session = savedSession{}
+			if agent != nil {
+				agent.shellAccess = shellUnapproved
+			}
 			fmt.Fprintln(screen, "New conversation.")
 			continue
 		default:

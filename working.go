@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -11,6 +12,21 @@ type workingDisplay struct {
 	output       io.Writer
 	animate      bool
 	cancel, done chan struct{}
+	detail       atomic.Pointer[string]
+}
+
+func (w *workingDisplay) describe(detail string) {
+	if w != nil {
+		w.detail.Store(&detail)
+	}
+}
+
+func (w *workingDisplay) frame(dots int) string {
+	label := "working" + strings.Repeat(".", dots)
+	if detail := w.detail.Load(); detail != nil && *detail != "" {
+		label += " · " + *detail
+	}
+	return label
 }
 
 func (w *workingDisplay) start() {
@@ -23,7 +39,7 @@ func (w *workingDisplay) start() {
 	}
 	w.cancel, w.done = make(chan struct{}), make(chan struct{})
 	cancel, done := w.cancel, w.done
-	fmt.Fprint(w.output, "working")
+	fmt.Fprint(w.output, w.frame(0))
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(300 * time.Millisecond)
@@ -36,7 +52,7 @@ func (w *workingDisplay) start() {
 				return
 			case <-ticker.C:
 				dots = (dots + 1) % 4
-				fmt.Fprintf(w.output, "\r\x1b[2Kworking%s", strings.Repeat(".", dots))
+				fmt.Fprint(w.output, "\r\x1b[2K", w.frame(dots))
 			}
 		}
 	}()

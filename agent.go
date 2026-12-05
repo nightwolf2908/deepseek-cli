@@ -71,14 +71,9 @@ var standardChecks = map[string][]string{
 	"pytest":         {"pytest", "-p", "no:cacheprovider"},
 }
 
-func openWorkspaceAgent(input *lineInput, output io.Writer) (*workspaceAgent, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	home, _ := os.UserHomeDir()
-	if dir == "/" || dir == home {
-		return nil, errors.New("start agent mode from a project directory")
+func openWorkspaceAgent(dir string, input *lineInput, output io.Writer) (*workspaceAgent, error) {
+	if dir == "" {
+		return nil, errors.New("this session has no recorded workspace; use /new or open it from its original directory")
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {

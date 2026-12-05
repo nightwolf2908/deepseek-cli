@@ -12,19 +12,19 @@ import (
 
 const sessionMenuKeys = "↑/↓ Move  ·  Enter Resume  ·  d Delete (confirm with y)  ·  q Back"
 
-func (s sessionStore) browseSessions(input, output *os.File, onDelete func(string)) (selected string, err error) {
+func (s sessionStore) browseSessions(input, output *os.File, onDelete func(sessionEntry)) (selected *sessionEntry, err error) {
 	entries, err := s.entries()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(entries) == 0 {
-		fmt.Fprintln(output, "No saved conversations in this directory.")
+		fmt.Fprintln(output, "No saved conversations.")
 		fmt.Fprintln(output, sessionMenuKeys)
-		return "", nil
+		return nil, nil
 	}
 	menu, err := openTerminalMenu(input, output)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { err = errors.Join(err, menu.close()) }()
 
@@ -35,10 +35,10 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 		renderSessionMenu(menu, entries, cursor, confirm, status)
 		key, err := readMenuKey(input)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if key == 'q' || key == 3 || key == 4 {
-			return "", nil
+			return nil, nil
 		}
 		if len(entries) == 0 {
 			continue
@@ -49,16 +49,15 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 				status = "Deletion canceled."
 				continue
 			}
-			id := entries[cursor].id
-			priorTitle := entries[cursor].title
-			if err := s.delete(id); err != nil {
+			entry := entries[cursor]
+			if err := entry.store.delete(entry.id); err != nil {
 				status = terminalText(err.Error())
 				continue
 			}
-			onDelete(id)
+			onDelete(entry)
 			entries = slices.Delete(entries, cursor, cursor+1)
 			cursor = max(0, min(cursor, len(entries)-1))
-			status = "Deleted: " + priorTitle + "."
+			status = "Deleted: " + entry.title + "."
 			continue
 		}
 		switch key {
@@ -67,7 +66,7 @@ func (s sessionStore) browseSessions(input, output *os.File, onDelete func(strin
 		case menuDown:
 			cursor = min(len(entries)-1, cursor+1)
 		case '\r', '\n':
-			return entries[cursor].id, nil
+			return &entries[cursor], nil
 		case 'd', 'D':
 			confirm = true
 		}
@@ -171,8 +170,8 @@ func readMenuKey(input io.Reader) (int, error) {
 }
 
 func renderSessionMenu(menu *terminalMenu, entries []sessionEntry, cursor int, confirm bool, status string) {
-	pageSize := max(1, min(10, menu.height-5))
-	rows := []menuLine{{text: "Saved sessions"}, {text: sessionMenuKeys}, {}}
+	pageSize := max(1, min(10, menu.height-6))
+	rows := []menuLine{{text: "All saved sessions"}, {text: sessionMenuKeys}, {}}
 	if len(entries) == 0 {
 		rows = append(rows, menuLine{text: "No saved conversations. Press q to go back."})
 	}
@@ -184,6 +183,13 @@ func renderSessionMenu(menu *terminalMenu, entries []sessionEntry, cursor int, c
 			line = "  " + line
 		}
 		rows = append(rows, menuLine{text: line, selected: i == cursor})
+	}
+	if len(entries) != 0 {
+		workspace := entries[cursor].workspace
+		if workspace == "" {
+			workspace = "Unknown (older session)"
+		}
+		rows = append(rows, menuLine{text: fmt.Sprintf("Directory: %q", workspace)})
 	}
 	if confirm {
 		rows = append(rows, menuLine{}, menuLine{text: fmt.Sprintf("Delete %q? [y/N]", entries[cursor].title)})

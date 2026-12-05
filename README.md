@@ -40,7 +40,7 @@ deepseek -model deepseek-v4-pro "Explain this error"
 cat build.log | deepseek "Summarize the build errors"
 ```
 
-El modelo predeterminado es `deepseek-flash`. Usa `/model` para elegir entre Flash y Pro durante la ejecución. El prompt indica si estás en `[Chat]` o `[Agent]`.
+El modelo predeterminado es `deepseek-flash`. Usa `/model` para elegir entre Flash y Pro durante la ejecución. Puedes iniciar Agent desde cualquier directorio, incluida tu carpeta personal. El prompt indica si estás en `[Chat]` o `[Agent]`.
 
 La interfaz interactiva se abre a pantalla completa dentro de la terminal y restaura la vista anterior al salir. Muestra los bloques de código con color. Cuando el prompt vuelve a estar disponible, puedes revisar respuestas largas con la rueda del ratón o con **PgUp / PgDn**. Pulsa **Esc** para volver al final. Las consultas por tubería conservan el texto original.
 
@@ -70,11 +70,11 @@ Escribe `/` para abrir el menú. Usa **↑ / ↓** para moverte, **Enter** para 
 | `/chat` | Vuelve a modo Chat. |
 | `/model` | Muestra el modelo activo y permite cambiarlo con las flechas y Enter. |
 | `/new` | Inicia una conversación nueva. |
-| `/sessions` | Lista, retoma y elimina conversaciones guardadas en este directorio. |
+| `/sessions` | Lista, retoma y elimina conversaciones de todos los directorios. |
 | `/continue` | Continúa un turno incompleto del agente. |
 | `/exit` | Cierra el programa. |
 
-En `/sessions`, cada fila muestra un título breve basado en el primer mensaje y la fecha de la última actualización. Usa **↑ / ↓** para navegar, **Enter** para retomar, **d** y luego **y** para eliminar, y **q** para volver. Eliminar una sesión borra su conversación guardada y conserva los archivos del proyecto.
+En `/sessions`, cada fila muestra un título breve y la fecha de actualización. El selector también muestra la carpeta de la sesión seleccionada. Al retomar una sesión, Agent usa su carpeta guardada. Si una sesión antigua se abre desde otro directorio y carece de esa información, se abre en Chat. Usa **↑ / ↓** para navegar, **Enter** para retomar, **d** y luego **y** para eliminar, y **q** para volver. Eliminar una sesión borra su conversación guardada y conserva los archivos del proyecto.
 
 ## Sesiones y recuperación
 

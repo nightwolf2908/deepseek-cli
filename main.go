@@ -209,6 +209,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	store, err := openSessionStore()
+	if err != nil {
+		return err
+	}
+	activeStore := store
+	workspace := store.workspace
 	var screen io.Writer = os.Stdout
 	var notices io.Writer = os.Stderr
 	var transcript *terminalTranscript
@@ -222,25 +228,28 @@ func run(ctx context.Context) error {
 	var input *lineInput
 	var keyboard *terminalKeyboard
 	var agent *workspaceAgent
-	stopAgent := func() {
+	closeAgent := func() {
 		if agent != nil {
 			agent.root.Close()
 			agent = nil
 		}
+	}
+	stopAgent := func() {
+		closeAgent()
 		fmt.Fprintln(notices, "Chat mode.")
 	}
 	startAgent := func(announce bool) error {
 		if agent != nil {
 			return nil
 		}
-		opened, err := openWorkspaceAgent(input, os.Stderr)
+		opened, err := openWorkspaceAgent(workspace, input, os.Stderr)
 		if err != nil {
 			return err
 		}
 		opened.keyboard = keyboard
 		agent = opened
 		if announce {
-			fmt.Fprintln(notices, "Agent mode. Edits and standard checks run automatically. Tool results are sent to DeepSeek.")
+			fmt.Fprintf(notices, "Agent workspace: %q. Tool results are sent to DeepSeek.\n", workspace)
 		}
 		return nil
 	}
@@ -249,11 +258,7 @@ func run(ctx context.Context) error {
 			return err
 		}
 	}
-	defer func() {
-		if agent != nil {
-			agent.root.Close()
-		}
-	}()
+	defer closeAgent()
 
 	send := func(ctx context.Context, history []message) ([]message, error) {
 		var output io.Writer = os.Stdout
@@ -336,34 +341,37 @@ func run(ctx context.Context) error {
 		fmt.Fprintf(screen, "\x1b[96m%s\x1b[0m\n", welcomeArt)
 		fmt.Fprintln(screen, "Type / for commands · Mouse wheel or PgUp/PgDn to scroll.")
 		if agent != nil {
-			fmt.Fprintln(screen, "Agent tool results are sent to DeepSeek.")
+			fmt.Fprintf(screen, "Agent workspace: %q. Tool results are sent to DeepSeek.\n", workspace)
 		}
 	} else {
 		fmt.Fprintf(screen, "DeepSeek · %s mode · %s\nConversations are saved locally. Type /help for commands.\n", mode(), *model)
 	}
-	store, err := openSessionStore()
-	if err != nil {
-		return err
-	}
 	var session savedSession
-	resume := func(id string) error {
-		saved, err := store.load(id)
+	newSession := func() error {
+		wasAgent := agent != nil
+		changedDirectory := workspace != store.workspace
+		closeAgent()
+		session = savedSession{}
+		activeStore, workspace = store, store.workspace
+		if wasAgent {
+			return startAgent(changedDirectory)
+		}
+		return nil
+	}
+	resume := func(entry sessionEntry) error {
+		saved, err := entry.store.load(entry.id)
 		if err != nil {
 			return err
 		}
+		closeAgent()
+		session, activeStore, workspace = saved, entry.store, saved.Workspace
+		fmt.Fprintf(screen, "Resumed: %s\n", shortSessionTitle(session.Title))
 		if saved.Agent {
 			if err := startAgent(true); err != nil {
-				return err
+				fmt.Fprintf(notices, "Resumed in Chat mode: %v\n", err)
 			}
-		} else if agent != nil {
-			stopAgent()
 		}
-		session = saved
-		if agent != nil {
-			agent.shellAccess = shellUnapproved
-		}
-		fmt.Fprintf(screen, "Resumed: %s\n", shortSessionTitle(session.Title))
-		if session.Pending {
+		if session.Pending && workspace != "" {
 			fmt.Fprintln(screen, "An agent turn is unfinished. Use /continue or give new instructions.")
 		}
 		return nil
@@ -435,13 +443,15 @@ func run(ctx context.Context) error {
 			continue
 
 		case "/sessions":
-			selected, err := store.browseSessions(os.Stdin, os.Stdout, func(id string) {
-				if id == session.ID {
-					session = savedSession{}
+			selected, err := store.browseSessions(os.Stdin, os.Stdout, func(entry sessionEntry) {
+				if entry.id == session.ID && entry.store.dir == activeStore.dir {
+					if err := newSession(); err != nil {
+						fmt.Fprintln(notices, err)
+					}
 				}
 			})
-			if err == nil && selected != "" {
-				err = resume(selected)
+			if err == nil && selected != nil {
+				err = resume(*selected)
 			}
 			if err != nil {
 				fmt.Fprintln(notices, err)
@@ -458,9 +468,8 @@ func run(ctx context.Context) error {
 			}
 			prompt = "Continue the unfinished task from the saved progress. Inspect the current state before retrying any operation whose outcome is unknown."
 		case "/new":
-			session = savedSession{}
-			if agent != nil {
-				agent.shellAccess = shellUnapproved
+			if err := newSession(); err != nil {
+				fmt.Fprintln(notices, err)
 			}
 			fmt.Fprintln(screen, "New conversation.")
 			continue
@@ -484,7 +493,7 @@ func run(ctx context.Context) error {
 			agent.memory = &session.Memory
 			agent.checkpoint = func(history []message) error {
 				session.Messages, session.Agent, session.Pending = history, true, true
-				return store.save(&session)
+				return activeStore.save(&session)
 			}
 		}
 		updated, err := send(turn, pending)
@@ -507,7 +516,7 @@ func run(ctx context.Context) error {
 		if session.Pending {
 			fmt.Fprintln(notices, "Use /continue to pick up this agent turn.")
 		}
-		if err := store.save(&session); err != nil {
+		if err := activeStore.save(&session); err != nil {
 			fmt.Fprintln(notices, err)
 		}
 	}

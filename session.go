@@ -15,16 +15,18 @@ import (
 )
 
 type sessionStore struct {
-	dir string
+	dir       string
+	workspace string
 }
 
 type savedSession struct {
-	ID       string      `json:"id"`
-	Title    string      `json:"title,omitempty"`
-	Agent    bool        `json:"agent"`
-	Messages []message   `json:"messages"`
-	Pending  bool        `json:"pending,omitempty"`
-	Memory   agentMemory `json:"memory,omitzero"`
+	ID        string      `json:"id"`
+	Title     string      `json:"title,omitempty"`
+	Workspace string      `json:"workspace,omitempty"`
+	Agent     bool        `json:"agent"`
+	Messages  []message   `json:"messages"`
+	Pending   bool        `json:"pending,omitempty"`
+	Memory    agentMemory `json:"memory,omitzero"`
 }
 
 func openSessionStore() (sessionStore, error) {
@@ -40,13 +42,24 @@ func openSessionStore() (sessionStore, error) {
 	if err != nil {
 		return sessionStore{}, err
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(dir)))
-	return sessionStore{filepath.Join(config, "deepseek-cli", "sessions", key)}, nil
+	return sessionStore{dir: filepath.Join(config, "deepseek-cli", "sessions", workspaceBucket(dir)), workspace: dir}, nil
+}
+
+func workspaceBucket(dir string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(dir)))
+}
+
+func (s sessionStore) sessionWorkspace(path string) string {
+	if filepath.IsAbs(path) && workspaceBucket(path) == filepath.Base(s.dir) {
+		return path
+	}
+	return s.workspace
 }
 
 func (s sessionStore) save(session *savedSession) error {
 	err := s.withWriteLock(func() error {
 		snapshot := *session
+		snapshot.Workspace = s.sessionWorkspace(snapshot.Workspace)
 		if snapshot.Title == "" {
 			snapshot.Title = conversationTitle(snapshot.Messages)
 		}
@@ -67,6 +80,7 @@ func (s sessionStore) save(session *savedSession) error {
 		}
 		session.ID = snapshot.ID
 		session.Title = snapshot.Title
+		session.Workspace = snapshot.Workspace
 		return nil
 	})
 	if err != nil {
@@ -91,9 +105,11 @@ func (s sessionStore) withWriteLock(action func() error) error {
 }
 
 type sessionEntry struct {
-	id       string
-	title    string
-	modified time.Time
+	id        string
+	title     string
+	modified  time.Time
+	workspace string
+	store     sessionStore
 }
 
 func shortSessionTitle(text string) string {
@@ -118,17 +134,16 @@ func conversationTitle(messages []message) string {
 	return "Untitled conversation"
 }
 
-// Read the title near the start of new sessions. Older sessions only need
-// to be decoded through their first user message to derive the same label.
-func readSessionTitle(path string) string {
+// New session files put their title and directory before the message history.
+func readSessionMetadata(path string) (title, workspace string) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "Untitled conversation"
+		return "", ""
 	}
 	defer file.Close()
 	decoder := json.NewDecoder(file)
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return "Untitled conversation"
+		return "", ""
 	}
 	for decoder.More() {
 		field, err := decoder.Token()
@@ -137,37 +152,41 @@ func readSessionTitle(path string) string {
 		}
 		switch field {
 		case "title":
-			var title string
 			if decoder.Decode(&title) != nil {
-				return "Untitled conversation"
+				return "", workspace
 			}
-			if title = shortSessionTitle(title); title != "" {
-				return title
+			title = shortSessionTitle(title)
+		case "workspace":
+			if decoder.Decode(&workspace) != nil {
+				return title, ""
 			}
 		case "messages":
+			if title != "" {
+				return title, workspace
+			}
 			if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
-				return "Untitled conversation"
+				return "", workspace
 			}
 			for decoder.More() {
 				var entry message
 				if decoder.Decode(&entry) != nil {
-					return "Untitled conversation"
+					break
 				}
 				if entry.Role == "user" {
 					if title := shortSessionTitle(entry.Content); title != "" {
-						return title
+						return title, workspace
 					}
 				}
 			}
-			return "Untitled conversation"
+			return "", workspace
 		default:
 			var unused json.RawMessage
 			if decoder.Decode(&unused) != nil {
-				return "Untitled conversation"
+				return title, workspace
 			}
 		}
 	}
-	return "Untitled conversation"
+	return title, workspace
 }
 
 func validSessionID(id string) bool {
@@ -183,7 +202,8 @@ func validSessionID(id string) bool {
 }
 
 func (s sessionStore) entries() ([]sessionEntry, error) {
-	files, err := os.ReadDir(s.dir)
+	base := filepath.Dir(s.dir)
+	buckets, err := os.ReadDir(base)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -191,6 +211,31 @@ func (s sessionStore) entries() ([]sessionEntry, error) {
 		return nil, err
 	}
 	var entries []sessionEntry
+	for _, bucket := range buckets {
+		if !bucket.IsDir() || len(bucket.Name()) != 64 || strings.Trim(bucket.Name(), "0123456789abcdef") != "" {
+			continue
+		}
+		store := sessionStore{dir: filepath.Join(base, bucket.Name())}
+		if store.dir == s.dir {
+			store.workspace = s.workspace
+		}
+		entries, err = store.appendEntries(entries)
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(entries, func(a, b sessionEntry) int { return b.modified.Compare(a.modified) })
+	return entries, nil
+}
+
+func (s sessionStore) appendEntries(entries []sessionEntry) ([]sessionEntry, error) {
+	files, err := os.ReadDir(s.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return entries, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	for _, file := range files {
 		id, ok := strings.CutSuffix(file.Name(), ".json")
 		if !ok || !validSessionID(id) || !file.Type().IsRegular() {
@@ -200,11 +245,15 @@ func (s sessionStore) entries() ([]sessionEntry, error) {
 		if err != nil {
 			return nil, err
 		}
+		title, workspace := readSessionMetadata(filepath.Join(s.dir, file.Name()))
+		if title == "" {
+			title = "Untitled conversation"
+		}
 		entries = append(entries, sessionEntry{
-			id: id, title: readSessionTitle(filepath.Join(s.dir, file.Name())), modified: info.ModTime(),
+			id: id, title: title, modified: info.ModTime(),
+			workspace: s.sessionWorkspace(workspace), store: s,
 		})
 	}
-	slices.SortFunc(entries, func(a, b sessionEntry) int { return b.modified.Compare(a.modified) })
 	return entries, nil
 }
 
@@ -226,6 +275,7 @@ func (s sessionStore) load(id string) (savedSession, error) {
 	if session.Title == "" {
 		session.Title = conversationTitle(session.Messages)
 	}
+	session.Workspace = s.sessionWorkspace(session.Workspace)
 	return session, nil
 }
 

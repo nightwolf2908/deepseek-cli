@@ -108,6 +108,7 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/new` | Start a new conversation. |
 | `/sessions` | Resume or delete conversations from any directory. |
 | `/rewind` | Go back to an earlier message and restore the conversation, the files or both. |
+| `/btw <question>` | Ask a side question while it keeps working. |
 | `/compact [what to keep]` | Summarize the conversation to free context. |
 | `/context` | Show how much context is in use and by what. |
 | `/cost` | Show tokens and estimated cost. |
@@ -117,6 +118,16 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/exit` | Quit. |
 
 Conversations are saved in `~/.config/deepseek-cli/sessions/`.
+
+### Side questions
+
+While the agent works, `/btw` lets you ask something else without interrupting it or queuing a message:
+
+```text
+/btw what does the function you just changed do?
+```
+
+The answer appears in a panel above the text box and the main task continues. It knows the conversation up to that moment, but it cannot use tools or change anything, and it is not added to the conversation. Close it with `Esc`; `/btw` without a question shows the last answer again. It uses tokens, which `/cost` includes.
 
 ### Going back
 

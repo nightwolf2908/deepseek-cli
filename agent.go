@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -57,6 +59,7 @@ type agent struct {
 	shared *sync.Mutex // protege la conversación guardada entre subagentes
 	asking *sync.Mutex // una pregunta al usuario cada vez
 
+	side     *sideContext // para /btw; protegido por shared
 	rejected *atomic.Bool // el usuario rechazó algo a este grupo de subagentes
 }
 
@@ -145,9 +148,9 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		if a.kind == nil {
 			history[len(history)-1].Content += a.jobs.notices()
 		}
-		system := a.instructions()
-		if a.memory.Summary != "" {
-			system += "\nEarlier conversation summary (context only):\n" + a.memory.Summary
+		system := a.systemMessage()
+		if a.kind == nil {
+			a.setSide(newSideContext(system, history[a.memory.Through:], a.toolList(), 0))
 		}
 		messages := append([]message{{Role: "system", Content: system}}, history[a.memory.Through:]...)
 		res, err := a.request(ctx, client, url, key, model, messages)
@@ -189,6 +192,9 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		first := len(history)
 		for _, call := range answer.ToolCalls {
 			history = append(history, message{Role: "tool", ToolCallID: call.ID, Content: "This operation was not started."})
+		}
+		if a.kind == nil {
+			a.setSide(newSideContext(system, history[a.memory.Through:], a.toolList(), len(answer.ToolCalls)))
 		}
 		for i := 0; i < len(answer.ToolCalls); i++ {
 			call := answer.ToolCalls[i]
@@ -320,21 +326,25 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 }
 
 func (a *agent) request(ctx context.Context, client *http.Client, url, key, model string, messages []message) (*http.Response, error) {
+	return requestChat(ctx, client, url, key, model, a.effort, messages, a.toolList(), "auto", statusWriter{a.front})
+}
+
+func requestChat(ctx context.Context, client *http.Client, url, key, model, effort string, messages []message, tools []json.RawMessage, toolChoice string, progress io.Writer) (*http.Response, error) {
 	send := func(thinking bool) (*http.Response, error) {
 		payload := map[string]any{
-			"model": model, "messages": completionMessages(model, messages, thinking), "tools": a.toolList(),
+			"model": model, "messages": completionMessages(model, messages, thinking), "tools": tools, "tool_choice": toolChoice,
 			"thinking": map[string]string{"type": "disabled"},
 			"stream":   true, "stream_options": map[string]bool{"include_usage": true},
 		}
 		if thinking {
 			payload["thinking"] = map[string]string{"type": "enabled"}
-			payload["reasoning_effort"] = a.effort
+			payload["reasoning_effort"] = effort
 		}
-		return requestAgent(ctx, client, url, key, statusWriter{a.front}, payload)
+		return requestAgent(ctx, client, url, key, progress, payload)
 	}
-	res, err := send(a.effort != "off")
+	res, err := send(effort != "off")
 	var failure *apiHTTPError
-	if a.effort != "off" && errors.As(err, &failure) && failure.status == http.StatusBadRequest && strings.Contains(failure.detail, "reasoning_content") {
+	if effort != "off" && errors.As(err, &failure) && failure.status == http.StatusBadRequest && strings.Contains(failure.detail, "reasoning_content") {
 		// Conversaciones empezadas sin razonamiento: la API puede rechazarlas.
 		// Se repite sin él solo esta petición.
 		return send(false)

@@ -35,6 +35,7 @@ var slashCommands = []slashCommand{
 	{"/new", "Start a new conversation"},
 	{"/sessions", "Resume or delete saved conversations"},
 	{"/rewind", "Go back to an earlier message and restore files"},
+	{"/btw", "Ask a side question while it keeps working"},
 	{"/compact", "Summarize the conversation; accepts what to keep"},
 	{"/context", "Show how much context is in use"},
 	{"/cost", "Show tokens and estimated cost"},
@@ -54,6 +55,7 @@ Shortcuts
   ↑ / ↓              Previous messages
   @file              Mention a project file
   !command           Run a command yourself
+  /btw question      Ask something else while it keeps working
   wheel · pgup/pgdn  Scroll the conversation; ctrl+end goes to the end
   drag               Select and copy text with the mouse
   ctrl+o             Show or hide full output and reasoning
@@ -189,7 +191,10 @@ type ui struct {
 	thinkingSince time.Time
 	todoList      []todoItem
 	agents        []agentRow // subagentes en marcha
-	setup         *setup     // bienvenida o cambio de clave; nil si no se muestra
+	side          *btw       // última pregunta aparte
+	sideOpen      bool
+	sideID        int
+	setup         *setup // bienvenida o cambio de clave; nil si no se muestra
 	status        string
 
 	contextTokens int
@@ -254,6 +259,9 @@ func (u *ui) Init() tea.Cmd { return tea.Batch(textarea.Blink, u.loadFiles()) }
 
 // shutdown espera a que el turno guarde su estado antes de salir.
 func (u *ui) shutdown() {
+	if u.side != nil && u.side.busy {
+		u.side.cancel()
+	}
 	if u.cancel != nil {
 		u.cancel()
 	}
@@ -349,6 +357,16 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		if u.pick != nil && u.pick.kind == "mcp" {
 			u.openMCP(u.pick.index)
 		}
+	case btwTickMsg:
+		if u.side != nil && u.side.busy && u.side.id == int(msg) {
+			return btwTick(u.side.id)
+		}
+	case btwTextMsg:
+		if u.side != nil && u.side.id == msg.id {
+			u.side.answer += msg.text
+		}
+	case btwDoneMsg:
+		u.finishBtw(msg)
 	case keyCheckedMsg:
 		u.keyChecked(msg)
 	case keyPastedMsg:
@@ -472,6 +490,7 @@ func (u *ui) tick() tea.Cmd {
 }
 
 func (u *ui) startWorking() (context.Context, tea.Cmd) {
+	u.agent.setSide(u.idleSide()) // hasta que el agente dé su primer paso
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel, u.working, u.started, u.ticks = cancel, true, time.Now(), 0
 	u.status, u.hint = "", ""
@@ -570,6 +589,10 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		return u.interruptOrQuit()
 	}
 	u.hint, u.screen.marked = "", false
+	if u.sideOpen && u.asking == nil {
+		u.btwKey(key)
+		return nil
+	}
 	switch key.String() {
 	case "pgup":
 		u.screen.scroll(-max(1, u.screen.areaLines-2))
@@ -638,6 +661,11 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 	case "tab", "enter":
 		if len(menu) > 0 {
 			selected := menu[u.menuIndex]
+			if selected.value == "/btw" {
+				u.setInput("/btw ")
+				u.menuHidden = true
+				return nil
+			}
 			if strings.HasPrefix(selected.value, "/") {
 				u.setInput(selected.value)
 				if name == "tab" {
@@ -663,6 +691,9 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		}
 		u.setInput("")
 		u.addHistory(text)
+		if command, question, _ := strings.Cut(strings.TrimSpace(u.expandPastes(text)), " "); command == "/btw" {
+			return u.askBtw(strings.TrimSpace(question))
+		}
 		if u.working {
 			u.queue = append(u.queue, text)
 			return nil
@@ -715,6 +746,8 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 
 func (u *ui) interruptOrQuit() tea.Cmd {
 	switch {
+	case u.sideOpen && u.asking == nil:
+		u.closeBtw()
 	case u.pick != nil:
 		u.pick = nil
 	case u.working:
@@ -819,7 +852,7 @@ func (u *ui) mention() (string, bool) {
 }
 
 func (u *ui) menu() []menuItem {
-	if u.menuHidden || u.asking != nil || u.pick != nil {
+	if u.menuHidden || u.asking != nil || u.pick != nil || u.sideOpen {
 		return nil
 	}
 	var items []menuItem
@@ -1385,6 +1418,8 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 		u.openMCP(0)
 	case "/login":
 		u.openLogin()
+	case "/btw":
+		return u.askBtw(argument)
 	case "/hooks":
 		u.report(u.agent.hooks.report())
 	case "/skills":
@@ -1611,6 +1646,9 @@ func (u *ui) bottomView() string {
 			}
 		}
 		return strings.Join(lines, "\n")
+	}
+	if u.sideOpen {
+		return u.btwView()
 	}
 	if u.pick != nil {
 		lines := append([]string{"", rule, styleBold.Render("  " + u.pick.title)}, u.rows(u.pick.items, u.pick.index, limit)...)

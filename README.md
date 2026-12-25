@@ -4,7 +4,7 @@ Agente de programación para la terminal, escrito en Go. Usa tu clave de la API 
 
 Es un proyecto independiente, sin relación con DeepSeek.
 
-<img width="1366" height="768" alt="Captura desde 2026-12-03 19-44-06" src="https://github.com/user-attachments/assets/621ee3c2-2938-45a3-a2b7-3e4f1342021e" />
+<img width="1366" height="768" alt="Captura desde 2026-12-24 21-37-10" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
 
 *La captura corresponde a la versión anterior de la interfaz.*
 

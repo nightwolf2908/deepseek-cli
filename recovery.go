@@ -19,8 +19,8 @@ type agentMemory struct {
 }
 
 const (
-	compactAfter = 180 << 10
-	recentBytes  = 64 << 10
+	compactAfter = 600 << 10
+	recentBytes  = 160 << 10
 	summaryBatch = 80 << 10
 )
 
@@ -56,7 +56,7 @@ func (m *agentMemory) compact(ctx context.Context, client *http.Client, endpoint
 	if split <= m.Through {
 		return nil
 	}
-	fmt.Fprintln(progress, "[Context] Summarizing earlier work. The complete history stays saved locally.")
+	fmt.Fprintln(progress, "Resumiendo el trabajo anterior")
 	summary, through := m.Summary, m.Through
 	for through < split {
 		var batch strings.Builder
@@ -119,12 +119,12 @@ func summarizeHistory(ctx context.Context, client *http.Client, endpoint, key, m
 
 func requestAgent(ctx context.Context, client *http.Client, endpoint, key string, progress io.Writer, payload any) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
-		res, err := requestCompletion(ctx, client, endpoint, key, "application/json", payload)
+		res, err := requestCompletion(ctx, client, endpoint, key, payload)
 		if err == nil || attempt >= 2 || ctx.Err() != nil || !retryableRequest(err) {
 			return res, err
 		}
 		delay := time.Second << attempt
-		fmt.Fprintf(progress, "[Recovery] DeepSeek request failed temporarily. Retrying in %s.\n", delay)
+		fmt.Fprintf(progress, "DeepSeek no responde; reintento en %s\n", delay)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

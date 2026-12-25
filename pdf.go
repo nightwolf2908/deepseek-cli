@@ -1,51 +1,14 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"path/filepath"
 	"strings"
 )
 
-func (a *workspaceAgent) createPDF(ctx context.Context, path, text string) (string, error) {
-	if !projectPath(path) || !strings.EqualFold(filepath.Ext(path), ".pdf") {
-		return "", errors.New("provide a project-relative .pdf path")
-	}
-	if err := a.checkPath(filepath.Dir(path)); err != nil {
-		return "", err
-	}
-	if _, err := a.root.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-		if err != nil {
-			return "", err
-		}
-		return "", errors.New("the PDF path already exists; choose a new filename")
-	}
-	document, err := plainTextPDF(text)
-	if err != nil {
-		return "", err
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	temp, err := a.stageFile(path, document, 0644)
-	if err != nil {
-		return "", err
-	}
-	defer a.root.Remove(temp)
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if err := a.root.Link(temp, path); err != nil {
-		return "", err
-	}
-	return "Created PDF: " + path, nil
-}
-
 func plainTextPDF(text string) (string, error) {
-	if len(text) > maxToolText || strings.TrimSpace(text) == "" {
-		return "", errors.New("provide non-empty PDF text up to 64 KiB")
+	if len(text) > 64<<10 || strings.TrimSpace(text) == "" {
+		return "", errors.New("el PDF necesita texto de hasta 64 KiB")
 	}
 	var lines []string
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -57,7 +20,7 @@ func plainTextPDF(text string) (string, error) {
 				r = ' '
 			}
 			if !(r >= 32 && r <= 126 || r >= 160 && r <= 255) {
-				return "", fmt.Errorf("character %q is not supported in plain-text PDFs", r)
+				return "", fmt.Errorf("el carácter %q no se admite en los PDF de texto sencillo", r)
 			}
 			if column == 55 {
 				lines = append(lines, encoded.String())

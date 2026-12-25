@@ -1,0 +1,67 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// plainFrontend atiende una sola consulta: la respuesta va a la salida
+// estándar y las herramientas a la salida de errores.
+type plainFrontend struct {
+	tty   *os.File // nil si no hay terminal donde preguntar
+	md    markdownRenderer
+	wrote bool
+}
+
+func (f *plainFrontend) text(delta string) {
+	f.wrote = true
+	fmt.Print(delta)
+}
+
+func (f *plainFrontend) textEnd() {
+	if f.wrote {
+		fmt.Println()
+	}
+	f.wrote = false
+}
+
+func (f *plainFrontend) todos([]todoItem) {}
+func (f *plainFrontend) usage(tokenUsage) {}
+
+func (f *plainFrontend) status(text string) {
+	if text != "" {
+		fmt.Fprintln(os.Stderr, text)
+	}
+}
+
+func (f *plainFrontend) toolStart(a action) {
+	fmt.Fprintln(os.Stderr, renderToolStart(a, &f.md, 100))
+}
+
+func (f *plainFrontend) toolEnd(_ action, result toolResult) {
+	fmt.Fprintln(os.Stderr, renderToolEnd(result, 100))
+}
+
+func (f *plainFrontend) ask(ctx context.Context, a action) decision {
+	if f.tty == nil {
+		fmt.Fprintln(os.Stderr, "Hace falta una terminal para autorizar esta acción.")
+		return decisionNo
+	}
+	fmt.Fprint(f.tty, "¿Permitir? [s/N] ")
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(f.tty).ReadString('\n')
+		answer <- strings.ToLower(strings.TrimSpace(line))
+	}()
+	select {
+	case <-ctx.Done():
+	case line := <-answer:
+		if line == "s" || line == "si" || line == "sí" || line == "y" {
+			return decisionYes
+		}
+	}
+	return decisionNo
+}

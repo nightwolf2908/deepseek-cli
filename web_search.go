@@ -27,7 +27,7 @@ func searchWeb(ctx context.Context, client *http.Client, key, query string) (str
 
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	response, err := requestCompletion(ctx, client, webSearchEndpoint, key, "application/json", map[string]any{
+	response, err := requestCompletion(ctx, client, webSearchEndpoint, key, map[string]any{
 		"query": query,
 		"count": resultCount,
 	})

@@ -13,8 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-const webSearchEndpoint = "https://api.deepseek.com/v1/tools/search"
-
 func searchWeb(ctx context.Context, client *http.Client, key, query string) (string, error) {
 	const resultCount = 5
 	query = strings.TrimSpace(query)
@@ -27,7 +25,7 @@ func searchWeb(ctx context.Context, client *http.Client, key, query string) (str
 
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	response, err := requestCompletion(ctx, client, webSearchEndpoint, key, map[string]any{
+	response, err := requestCompletion(ctx, client, toolsEndpoint("search"), key, map[string]any{
 		"query": query,
 		"count": resultCount,
 	})
@@ -85,4 +83,35 @@ func searchWeb(ctx context.Context, client *http.Client, key, query string) (str
 		return "Web search returned no usable results.", nil
 	}
 	return results.String(), nil
+}
+
+// fetchPage pide a DeepSeek el contenido de una página pública en Markdown.
+func fetchPage(ctx context.Context, client *http.Client, key, address string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	response, err := requestCompletion(ctx, client, toolsEndpoint("fetch"), key, map[string]any{"url": address})
+	if err != nil {
+		return "", fmt.Errorf("no se pudo leer la página: %w", err)
+	}
+	defer response.Body.Close()
+	var page struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(&page); err != nil {
+		return "", fmt.Errorf("no se pudo leer la página: %w", err)
+	}
+	if strings.TrimSpace(page.Content) == "" {
+		return "", errors.New("la página no tiene texto legible")
+	}
+	return fmt.Sprintf("URL: %s\nTitle: %s\n\n%s", address, page.Title, excerpt(page.Content, 2*maxToolText)), nil
+}
+
+// webAddress valida la dirección y devuelve su dominio, que define el permiso.
+func webAddress(address string) (string, error) {
+	link, err := url.Parse(address)
+	if err != nil || link.Scheme != "https" && link.Scheme != "http" || link.Hostname() == "" || link.User != nil || len(address) > 8192 {
+		return "", errors.New("indica una dirección http o https sin credenciales")
+	}
+	return strings.ToLower(link.Hostname()), nil
 }

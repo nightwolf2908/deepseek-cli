@@ -10,16 +10,26 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-var (
-	brand     = lipgloss.AdaptiveColor{Light: "#2F55C8", Dark: "#6C93FF"}
-	styleMain = lipgloss.NewStyle().Foreground(brand)
+var styleMain, styleBold, styleDim, styleGood, styleBad, styleWarn, styleUser lipgloss.Style
+
+func init() { applyTheme("auto") }
+
+// applyTheme cambia los colores. Solo se llama con el agente en reposo.
+func applyTheme(name string) {
+	color := func(light, dark string) lipgloss.Style {
+		return lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: light, Dark: dark})
+	}
+	styleMain = color("#2F55C8", "#6C93FF")
 	styleBold = lipgloss.NewStyle().Bold(true)
-	styleDim  = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "243", Dark: "245"})
-	styleGood = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "28", Dark: "78"})
-	styleBad  = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "160", Dark: "203"})
-	styleWarn = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "130", Dark: "214"})
+	styleDim = color("243", "245")
+	styleGood, styleBad = color("28", "78"), color("160", "203")
+	styleWarn = color("130", "214")
 	styleUser = lipgloss.NewStyle().Background(lipgloss.AdaptiveColor{Light: "254", Dark: "237"})
-)
+	if name == "daltónico" {
+		// Azul y naranja se distinguen sin depender del rojo y el verde.
+		styleGood, styleBad = color("#0050B0", "#56B4E9"), color("#A34700", "#E69F00")
+	}
+}
 
 type markdownRenderer struct {
 	dark     bool
@@ -105,7 +115,7 @@ func clipLines(text string, limit int) string {
 	if len(lines) <= limit+1 {
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines[:limit], "\n") + fmt.Sprintf("\n… +%d líneas", len(lines)-limit)
+	return strings.Join(lines[:limit], "\n") + fmt.Sprintf("\n… +%d líneas (ctrl+o)", len(lines)-limit)
 }
 
 type diffLine struct {

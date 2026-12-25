@@ -73,7 +73,7 @@ func (t usageTotals) report() string {
 	fmt.Fprintf(&out, "  Salida              %s tokens\n", thousands(t.Output))
 	fmt.Fprintf(&out, "  Peticiones          %d\n", t.Requests)
 	if t.Searches > 0 {
-		fmt.Fprintf(&out, "  Búsquedas web       %d\n", t.Searches)
+		fmt.Fprintf(&out, "  Consultas web       %d\n", t.Searches)
 	}
 	out.WriteString("\nCálculo con los precios publicados en diciembre de 2026. No incluye respuestas interrumpidas.")
 	if t.Unpriced {

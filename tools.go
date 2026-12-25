@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,15 +28,18 @@ const (
 )
 
 var agentTools = json.RawMessage(`[
-{"type":"function","function":{"name":"Read","description":"Read a text file. Returns numbered lines, up to 2000 by default. Use offset (1-based line) and limit for large files. The numbers and the tab after them are not part of the file.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["file_path"]}}},
+{"type":"function","function":{"name":"Read","description":"Read a text file, an image (PNG, JPEG, WebP, GIF) or the text of a PDF. Text returns numbered lines, up to 2000 by default. Use offset (1-based line) and limit for large files. The numbers and the tab after them are not part of the file.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["file_path"]}}},
 {"type":"function","function":{"name":"Edit","description":"Replace old_string with new_string in a file. Read the file first. old_string must match exactly and be unique unless replace_all is true.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["file_path","old_string","new_string"]}}},
 {"type":"function","function":{"name":"Write","description":"Create a file or replace its whole content. Read an existing file first. Parent directories are created. Prefer Edit for small changes.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"content":{"type":"string"}},"required":["file_path","content"]}}},
 {"type":"function","function":{"name":"ApplyPatch","description":"Edit several files atomically: every edit is applied or none is. Read existing files first. Each path appears once. An empty old_string creates a new file.","parameters":{"type":"object","properties":{"edits":{"type":"array","items":{"type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["file_path","old_string","new_string"]}}},"required":["edits"]}}},
 {"type":"function","function":{"name":"Glob","description":"Find files by glob pattern such as **/*.go. Newest first. Respects .gitignore.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"Directory to search; defaults to the project root"}},"required":["pattern"]}}},
 {"type":"function","function":{"name":"Grep","description":"Search file contents with a ripgrep regular expression.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string","description":"File filter such as *.go"},"output_mode":{"type":"string","enum":["content","files_with_matches","count"],"description":"Defaults to files_with_matches"},"ignore_case":{"type":"boolean"},"context":{"type":"integer","description":"Lines of context around each match"}},"required":["pattern"]}}},
-{"type":"function","function":{"name":"Bash","description":"Run a non-interactive shell command. Each call starts in the project root. Use it for builds, tests, git and package managers; use Read, Glob, Grep and Edit for files.","parameters":{"type":"object","properties":{"command":{"type":"string"},"description":{"type":"string","description":"What the command does, in a few words"},"timeout":{"type":"integer","description":"Milliseconds. Default 120000, maximum 600000"}},"required":["command"]}}},
+{"type":"function","function":{"name":"Bash","description":"Run a non-interactive shell command. Each call starts in the project root. Use it for builds, tests, git and package managers; use Read, Glob, Grep and Edit for files.","parameters":{"type":"object","properties":{"command":{"type":"string"},"description":{"type":"string","description":"What the command does, in a few words"},"timeout":{"type":"integer","description":"Milliseconds. Default 120000, maximum 600000"},"run_in_background":{"type":"boolean","description":"Return at once and keep the command running, for servers, watchers and long jobs. Do not add &."}},"required":["command"]}}},
+{"type":"function","function":{"name":"BashOutput","description":"Read the new output and status of a background command.","parameters":{"type":"object","properties":{"id":{"type":"string"},"wait":{"type":"integer","description":"Seconds to wait for it to finish, up to 60. Use it instead of polling."}},"required":["id"]}}},
+{"type":"function","function":{"name":"KillShell","description":"Stop a background command.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
 {"type":"function","function":{"name":"TodoWrite","description":"Replace the visible task list. Use it for work with three or more steps, keep one item in_progress, and mark items completed as soon as they are done.","parameters":{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["content","status"]}}},"required":["todos"]}}},
 {"type":"function","function":{"name":"WebSearch","description":"Search the public web. Query of 1 to 128 characters. Never include private project data or credentials. Cite the URLs you use.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+{"type":"function","function":{"name":"WebFetch","description":"Read a public web page as Markdown. It cannot reach localhost or private networks; use Bash with curl for those. Never put private data in the URL.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
 {"type":"function","function":{"name":"CreatePDF","description":"Create a new PDF from plain text.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"text":{"type":"string"}},"required":["file_path","text"]}}},
 {"type":"function","function":{"name":"ExitPlanMode","description":"Only in plan mode: present the finished plan, in Markdown, for the user's approval.","parameters":{"type":"object","properties":{"plan":{"type":"string"}},"required":["plan"]}}}
 ]`)
@@ -48,6 +52,7 @@ type todoItem struct {
 type toolResult struct {
 	text    string // lo que recibe el modelo
 	summary string // lo que ve el usuario
+	image   string // imagen leída, como data URL
 	failed  bool
 }
 
@@ -73,6 +78,10 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		Context    int        `json:"context"`
 		Command    string     `json:"command"`
 		Timeout    int        `json:"timeout"`
+		Background bool       `json:"run_in_background"`
+		ID         string     `json:"id"`
+		Wait       int        `json:"wait"`
+		URL        string     `json:"url"`
 		Todos      []todoItem `json:"todos"`
 		Query      string     `json:"query"`
 		Text       string     `json:"text"`
@@ -90,8 +99,8 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			return none, err
 		}
 		act := action{kind: actionRead, title: "Leer(" + shown + ")", guarded: guarded, rule: "Read(" + path + ")", ruleText: "leer este archivo"}
-		return preparedTool{act, func(context.Context) (toolResult, error) {
-			return a.readFile(path, args.Offset, args.Limit)
+		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
+			return a.readAny(ctx, path, args.Offset, args.Limit)
 		}}, nil
 
 	case "Edit", "Write", "ApplyPatch":
@@ -201,6 +210,21 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		}
 		act := action{kind: actionCommand, title: "Bash(" + args.Command + ")", readOnly: readOnlyCommand(a.root, args.Command)}
 		act.rule, act.ruleText = commandRule(args.Command)
+		if args.Background {
+			act.title += " en segundo plano"
+			return preparedTool{act, func(context.Context) (toolResult, error) {
+				// No depende del turno: interrumpirlo no detiene la tarea.
+				cmd, err := a.shellCommand(context.Background(), args.Command, act.readOnly)
+				if err != nil {
+					return toolResult{}, err
+				}
+				j, err := a.jobs.start(args.Command, cmd)
+				if err != nil {
+					return toolResult{}, err
+				}
+				return toolResult{text: "Running in background with id " + j.id, summary: "En marcha como " + j.id + " · /tasks"}, nil
+			}}, nil
+		}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			output, failed := a.runShell(ctx, args.Command, timeout, act.readOnly)
 			summary := output
@@ -208,6 +232,23 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 				summary = "(sin salida)"
 			}
 			return toolResult{text: output, summary: summary, failed: failed}, nil
+		}}, nil
+
+	case "BashOutput", "KillShell":
+		j, err := a.jobs.find(args.ID)
+		if err != nil {
+			return none, err
+		}
+		command := excerpt(j.command, 80)
+		if name == "KillShell" {
+			return preparedTool{action{kind: actionRead, title: "Detener(" + j.id + ": " + command + ")"}, func(ctx context.Context) (toolResult, error) {
+				j.stop()
+				return toolResult{text: j.read(ctx, 0), summary: "Tarea detenida"}, nil
+			}}, nil
+		}
+		return preparedTool{action{kind: actionRead, title: "Salida(" + j.id + ": " + command + ")"}, func(ctx context.Context) (toolResult, error) {
+			text := j.read(ctx, time.Duration(max(0, min(args.Wait, 60)))*time.Second)
+			return toolResult{text: text, summary: strings.TrimPrefix(text, "Status: ")}, nil
 		}}, nil
 
 	case "TodoWrite":
@@ -225,11 +266,26 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		act := action{kind: actionWeb, title: fmt.Sprintf("Web(%q)", args.Query), rule: "WebSearch", ruleText: "las búsquedas web"}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			text, err := searchWeb(ctx, client, key, args.Query)
-			if err == nil {
+			if err == nil && strings.Contains(text, "\nURL: ") {
 				a.totals.Searches++
 				a.totals.USD += searchPrice
 			}
 			return toolResult{text: text, summary: fmt.Sprintf("%d resultados", strings.Count(text, "\nURL: "))}, err
+		}}, nil
+
+	case "WebFetch":
+		host, err := webAddress(args.URL)
+		if err != nil {
+			return none, err
+		}
+		act := action{kind: actionWeb, title: "Página(" + args.URL + ")", rule: "WebFetch(" + host + ")", ruleText: "páginas de " + host}
+		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
+			text, err := fetchPage(ctx, client, key, args.URL)
+			if err == nil {
+				a.totals.Searches++
+				a.totals.USD += searchPrice
+			}
+			return toolResult{text: text, summary: fmt.Sprintf("%d líneas leídas", strings.Count(text, "\n")+1)}, err
 		}}, nil
 
 	case "CreatePDF":
@@ -331,13 +387,90 @@ func (a *agent) readFile(path string, offset, limit int) (toolResult, error) {
 		return toolResult{}, err
 	}
 	defer file.Close()
-	if offset < 1 {
-		offset = 1
+	result, err := numberedLines(file, max(1, offset), limit)
+	if err != nil {
+		return toolResult{}, err
 	}
+	// Recordar el contenido permite detectar cambios ajenos antes de editar.
+	if content, _, err := readTextFile(path); err == nil {
+		a.seen[path] = content
+	}
+	return result, nil
+}
+
+const maxImageFile = 10 << 20
+
+// readAny elige cómo leer según el tipo de archivo.
+func (a *agent) readAny(ctx context.Context, path string, offset, limit int) (toolResult, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return a.readImage(path)
+	case ".pdf":
+		return readPDF(ctx, path, offset, limit)
+	}
+	return a.readFile(path, offset, limit)
+}
+
+func (a *agent) readImage(path string) (toolResult, error) {
+	if !supportsImages(a.model) {
+		return toolResult{}, fmt.Errorf("%s no admite imágenes; el usuario puede elegir deepseek-flash con /model", a.model)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return toolResult{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxImageFile {
+		return toolResult{}, errors.New("se esperaba una imagen de hasta 10 MiB")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return toolResult{}, err
+	}
+	mime := http.DetectContentType(data)
+	if !slices.Contains(clipboardImageTypes, mime) {
+		return toolResult{}, errors.New("el archivo no es una imagen PNG, JPEG, WebP ni GIF")
+	}
+	return toolResult{
+		text: "Image: " + filepath.Base(path), summary: fmt.Sprintf("Imagen leída (%d KB)", (len(data)+1023)/1024),
+		image: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data),
+	}, nil
+}
+
+func readPDF(ctx context.Context, path string, offset, limit int) (toolResult, error) {
+	tool, err := exec.LookPath("pdftotext")
+	if err != nil {
+		return toolResult{}, errors.New("para leer PDF instala poppler (pdftotext)")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tool, "-layout", "-enc", "UTF-8", path, "-")
+	var text, problem clippedOutput
+	text.limit = 16 << 20
+	cmd.Stdout, cmd.Stderr = &text, &problem
+	if err := cmd.Run(); err != nil {
+		return toolResult{}, fmt.Errorf("no se pudo leer el PDF: %w: %s", err, problem.String())
+	}
+	// pdftotext separa las páginas con un salto de página.
+	pages := strings.Split(strings.TrimSuffix(text.String(), "\f"), "\f")
+	var out strings.Builder
+	empty := true
+	for i, page := range pages {
+		empty = empty && strings.TrimSpace(page) == ""
+		fmt.Fprintf(&out, "[Page %d]\n%s\n", i+1, strings.TrimRight(page, "\n"))
+	}
+	if empty {
+		return toolResult{}, errors.New("el PDF no contiene texto; puede ser un documento escaneado")
+	}
+	result, err := numberedLines(strings.NewReader(out.String()), max(1, offset), limit)
+	result.summary += fmt.Sprintf(" de un PDF de %d páginas", len(pages))
+	return result, err
+}
+
+func numberedLines(source io.Reader, offset, limit int) (toolResult, error) {
 	if limit < 1 || limit > readLineLimit {
 		limit = readLineLimit
 	}
-	reader := bufio.NewReaderSize(file, 64<<10)
+	reader := bufio.NewReaderSize(source, 64<<10)
 	var text strings.Builder
 	number, shown, more := 0, 0, false
 	for {
@@ -374,10 +507,6 @@ func (a *agent) readFile(path string, offset, limit int) (toolResult, error) {
 	}
 	if more {
 		fmt.Fprintf(&text, "[More lines follow. Continue with offset=%d.]\n", offset+shown)
-	}
-	// Recordar el contenido permite detectar cambios ajenos antes de editar.
-	if content, _, err := readTextFile(path); err == nil {
-		a.seen[path] = content
 	}
 	return toolResult{text: text.String(), summary: fmt.Sprintf("%d líneas leídas", shown)}, nil
 }
@@ -535,9 +664,8 @@ func (a *agent) grepFiles(ctx context.Context, path, pattern, glob, mode string,
 	return toolResult{text: text, summary: fmt.Sprintf("%d líneas de resultados", strings.Count(text, "\n"))}, nil
 }
 
-func (a *agent) runShell(ctx context.Context, command string, timeout time.Duration, readOnly bool) (string, bool) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+// shellCommand prepara un comando con el entorno y el aislamiento comunes.
+func (a *agent) shellCommand(ctx context.Context, command string, readOnly bool) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	if path, err := exec.LookPath("bash"); err == nil {
 		cmd = exec.CommandContext(ctx, path, "-c", command)
@@ -545,7 +673,7 @@ func (a *agent) runShell(ctx context.Context, command string, timeout time.Durat
 	if a.sandbox {
 		sandboxed, err := sandboxCommand(ctx, a.root, command)
 		if err != nil {
-			return "Error: " + err.Error(), true
+			return nil, err
 		}
 		cmd = sandboxed
 	}
@@ -567,9 +695,19 @@ func (a *agent) runShell(ctx context.Context, command string, timeout time.Durat
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
+	return cmd, nil
+}
+
+func (a *agent) runShell(ctx context.Context, command string, timeout time.Duration, readOnly bool) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd, err := a.shellCommand(ctx, command, readOnly)
+	if err != nil {
+		return "Error: " + err.Error(), true
+	}
 	var output clippedOutput
 	cmd.Stdout, cmd.Stderr = &output, &output
-	err := cmd.Run()
+	err = cmd.Run()
 	text := output.String()
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -607,10 +745,14 @@ func sandboxCommand(ctx context.Context, root, command string) (*exec.Cmd, error
 type clippedOutput struct {
 	head, tail []byte
 	dropped    int
+	limit      int // 0: maxToolText
 }
 
 func (o *clippedOutput) Write(data []byte) (int, error) {
-	const half = maxToolText / 2
+	half := maxToolText / 2
+	if o.limit > 0 {
+		half = o.limit / 2
+	}
 	size := len(data)
 	room := min(len(data), half-len(o.head))
 	o.head = append(o.head, data[:room]...)

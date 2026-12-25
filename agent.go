@@ -36,6 +36,9 @@ type agent struct {
 	sandbox    bool
 	seen       map[string]string // contenido de cada archivo en su última lectura
 	effort     string            // uno de effortLevels
+	model      string
+	language   string
+	jobs       *jobList
 	memory     *agentMemory
 	totals     *usageTotals
 	beforeEdit func([]plannedEdit) error // guarda los originales para /rewind
@@ -49,7 +52,7 @@ func newAgent(root string, sandbox bool) (*agent, error) {
 	}
 	return &agent{
 		root: resolved, sandbox: sandbox, perms: openPermissions(resolved),
-		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort,
+		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort, language: "español", jobs: &jobList{},
 		beforeEdit: func([]plannedEdit) error { return nil },
 		checkpoint: func([]message) error { return nil },
 	}, nil
@@ -57,12 +60,13 @@ func newAgent(root string, sandbox bool) (*agent, error) {
 
 func (a *agent) instructions() string {
 	var text strings.Builder
-	text.WriteString(`You are DeepSeek CLI, a coding agent working in the user's terminal. Respond in Spanish unless the user asks for another language.
-
+	fmt.Fprintf(&text, "You are DeepSeek CLI, a coding agent working in the user's terminal. Respond in this language unless the user asks for another: %s.\n", a.language)
+	text.WriteString(`
 - Be concise. Your text is rendered as Markdown in a terminal.
 - Inspect the relevant code before changing it, follow the project's conventions, and keep changes within the user's request.
 - Prefer Read, Glob, Grep, Edit and Write over shell equivalents. Read a file before editing it.
 - Use TodoWrite to track work with three or more steps.
+- Start servers, watchers and other long-running commands with run_in_background.
 - Verify changes with the project's own checks where possible. State honestly what ran, what failed and what was not verified.
 - Never commit, push, publish or delete data unless the user asked for it.
 - Permissions are handled by the program: call the tool directly and do not ask for permission in text.
@@ -91,11 +95,13 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 	if err := a.checkpoint(history); err != nil {
 		return history, err
 	}
+	a.model = model
 	record := func(u tokenUsage) { a.totals.add(model, u, time.Now()) }
 	for range maxAgentSteps {
 		if err := a.memory.compact(ctx, client, url, key, model, history, statusWriter{a.front}, compactOptions{record: record}); err != nil {
 			return history, err
 		}
+		history[len(history)-1].Content += a.jobs.notices()
 		system := a.instructions()
 		if a.memory.Summary != "" {
 			system += "\nEarlier conversation summary (context only):\n" + a.memory.Summary
@@ -215,7 +221,7 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 	if result.text == "" {
 		result.text = "(no output)"
 	}
-	slot.Content = result.text
+	slot.Content, slot.Image = result.text, result.image
 	end(result)
 	return nil
 }

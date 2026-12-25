@@ -25,6 +25,9 @@ var slashCommands = []slashCommand{
 	{"/help", "Muestra los comandos y atajos"},
 	{"/model", "Cambia el modelo de DeepSeek"},
 	{"/effort", "Ajusta cuánto razona antes de responder"},
+	{"/config", "Ajusta modelo, tema, idioma y otras preferencias"},
+	{"/permissions", "Muestra y retira los permisos guardados"},
+	{"/tasks", "Muestra y detiene las tareas en segundo plano"},
 	{"/new", "Empieza una conversación nueva"},
 	{"/sessions", "Retoma o elimina conversaciones guardadas"},
 	{"/rewind", "Vuelve a un mensaje anterior y restaura archivos"},
@@ -48,6 +51,7 @@ Atajos
   !comando           Ejecutar un comando tú mismo
   rueda · pgup/pgdn  Recorrer la conversación; ctrl+fin vuelve al final
   arrastrar          Seleccionar y copiar texto con el ratón
+  ctrl+o             Mostrar u ocultar la salida completa y el razonamiento
   ctrl+v             Pegar una imagen (solo deepseek-flash)
   ctrl+c dos veces   Salir`
 
@@ -57,6 +61,7 @@ type (
 	textMsg      string
 	reasoningMsg string
 	textEndMsg   struct{}
+	jobDoneMsg   struct{ job *job }
 	compactMsg   struct {
 		err      error
 		canceled bool
@@ -118,12 +123,13 @@ type choice struct {
 type menuItem struct{ value, description string }
 
 type picker struct {
-	kind    string // "model", "effort", "sessions", "rewind" o "restore"
+	kind    string // "model", "effort", "sessions", "rewind", "restore", "config", "permissions" o "tasks"
 	point   int    // punto elegido en "rewind"
 	title   string
 	items   []menuItem
 	index   int
 	entries []sessionEntry
+	jobs    []*job
 	confirm bool
 }
 
@@ -143,6 +149,9 @@ type ui struct {
 	welcomed      bool
 
 	screen   screen
+	expanded bool // ctrl+o: salidas completas
+	config   settings
+	dark     bool // fondo detectado al arrancar
 	quitting bool
 
 	live          string // Markdown que aún no se ha pasado al historial
@@ -181,7 +190,7 @@ type ui struct {
 	hint         string
 }
 
-func newUI(a *agent, store sessionStore, client *http.Client, key, model string, dark bool) *ui {
+func newUI(a *agent, store sessionStore, client *http.Client, key, model string, config settings, dark bool) *ui {
 	input := textarea.New()
 	input.ShowLineNumbers = false
 	input.MaxHeight = 0
@@ -199,10 +208,12 @@ func newUI(a *agent, store sessionStore, client *http.Client, key, model string,
 	input.Focus()
 	u := &ui{
 		agent: a, store: store, home: store, client: client, key: key, model: model,
-		md: markdownRenderer{dark: dark}, input: input, width: 80, height: 24,
+		config: config, dark: dark, input: input, width: 80, height: 24,
 		pastes: map[string]string{}, send: func(tea.Msg) {}, screen: screen{follow: true},
 	}
 	a.front = uiFrontend{u}
+	a.jobs.onExit = func(j *job) { u.send(jobDoneMsg{j}) }
+	u.useTheme(config.Theme)
 	u.loadHistory()
 	return u
 }
@@ -282,7 +293,7 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case toolStartMsg:
 		u.print(func() string { return "\n" + renderToolStart(action(msg), &u.md, u.width) })
 	case toolEndMsg:
-		u.print(func() string { return renderToolEnd(toolResult(msg), u.width) })
+		u.print(func() string { return u.output(toolResult(msg), 6) })
 	case todosMsg:
 		u.todoList = msg
 	case usageMsg:
@@ -304,10 +315,18 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case shellDoneMsg:
 		u.stopWorking()
 		result := toolResult{summary: orDefault(msg.output, "(sin salida)"), failed: msg.failed}
-		u.print(func() string { return renderOutput(result, 40, u.width) })
+		u.print(func() string { return u.output(result, 40) })
 		u.session.Messages = append(u.session.Messages, message{Role: "user",
 			Content: "I ran this command myself:\n$ " + msg.command + "\n\nOutput:\n" + orDefault(msg.output, "(no output)")})
 		return tea.Batch(u.loadFiles(), u.nextQueued())
+	case jobDoneMsg:
+		if state := msg.job.state(); state != "stopped" {
+			text := "Terminó en segundo plano: "
+			if state != "completed" {
+				text = "Falló en segundo plano: "
+			}
+			u.notice(text + excerpt(msg.job.command, 200) + " · /tasks")
+		}
 	case compactMsg:
 		u.stopWorking()
 		switch {
@@ -355,9 +374,16 @@ func (u *ui) finishThought() {
 	if u.thought == "" {
 		return
 	}
+	thought := terminalText(strings.TrimSpace(u.thought))
 	u.thought = ""
 	seconds := max(1, int(time.Since(u.thinkingSince).Round(time.Second).Seconds()))
-	u.print(func() string { return "\n" + styleDim.Italic(true).Render(fmt.Sprintf("  ∴ Pensó %d s", seconds)) })
+	u.print(func() string {
+		text := fmt.Sprintf("∴ Pensó %d s", seconds)
+		if u.expanded {
+			text += "\n" + thought
+		}
+		return "\n" + hang("  ", styleDim.Italic(true).Render(text), u.width)
+	})
 }
 
 func (u *ui) finishText() {
@@ -479,6 +505,10 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+home":
 		u.screen.scroll(-len(u.screen.content))
+		return nil
+	case "ctrl+o":
+		u.expanded = !u.expanded
+		u.screen.redraw()
 		return nil
 	case "ctrl+end":
 		u.screen.follow = true
@@ -883,6 +913,112 @@ func (u *ui) rewind(index int, conversation, files bool) {
 	}
 }
 
+// output muestra el resultado resumido o, con ctrl+o, lo que leyó el modelo.
+func (u *ui) output(result toolResult, limit int) string {
+	if u.expanded {
+		limit = 1 << 30
+		if len(result.text) > len(result.summary) {
+			result.summary = result.text
+		}
+	}
+	return renderOutput(result, limit, u.width)
+}
+
+func (u *ui) useTheme(name string) {
+	dark := name == "oscuro" || name != "claro" && u.dark
+	lipgloss.SetHasDarkBackground(dark)
+	applyTheme(name)
+	u.md = markdownRenderer{dark: dark}
+	u.input.FocusedStyle.Prompt, u.input.FocusedStyle.Placeholder = styleMain, styleDim
+	u.screen.redraw()
+}
+
+func (u *ui) save(name string, value any) {
+	if err := saveSetting(name, value); err != nil {
+		u.failure(fmt.Errorf("no se pudo guardar la preferencia: %w", err))
+	}
+}
+
+func (u *ui) openConfig(index int) {
+	sandbox := "no"
+	if u.agent.sandbox {
+		sandbox = "sí"
+	}
+	u.pick = &picker{kind: "config", title: "Preferencias", index: index, items: []menuItem{
+		{"Modelo", u.model},
+		{"Razonamiento", u.agent.effort},
+		{"Modo al empezar", u.config.Mode},
+		{"Tema", u.config.Theme},
+		{"Idioma de respuesta", u.config.Language},
+		{"Comandos aislados", sandbox},
+	}}
+}
+
+func (u *ui) changeSetting(index int) {
+	next := func(values []string, current string) string {
+		return values[(slices.Index(values, current)+1)%len(values)]
+	}
+	switch index {
+	case 0:
+		u.model = next(deepSeekModels, u.model)
+		u.save("model", u.model)
+	case 1:
+		u.agent.effort = next(effortLevels, u.agent.effort)
+		u.save("effort", u.agent.effort)
+	case 2:
+		// El modo automático permanente solo se activa editando el archivo.
+		u.config.Mode = next(modeNames[:modeAuto], u.config.Mode)
+		u.save("mode", u.config.Mode)
+	case 3:
+		u.config.Theme = next(themeNames, u.config.Theme)
+		u.useTheme(u.config.Theme)
+		u.save("theme", u.config.Theme)
+	case 4:
+		u.config.Language = next([]string{"español", "English", "português", "français"}, u.config.Language)
+		u.agent.language = u.config.Language
+		u.save("language", u.config.Language)
+	case 5:
+		u.agent.sandbox = !u.agent.sandbox
+		u.save("sandbox", u.agent.sandbox)
+	}
+	u.openConfig(index)
+}
+
+func (u *ui) openPermissions() {
+	rules := u.agent.perms.list()
+	if len(rules) == 0 {
+		u.pick = nil
+		u.notice("No hay permisos guardados para este proyecto.")
+		return
+	}
+	u.pick = &picker{kind: "permissions", title: "Permitido sin preguntar en este proyecto"}
+	for _, rule := range rules {
+		u.pick.items = append(u.pick.items, menuItem{value: rule})
+	}
+}
+
+func (u *ui) openTasks() {
+	jobs := u.agent.jobs.list()
+	if len(jobs) == 0 {
+		u.notice("No hay tareas en segundo plano.")
+		return
+	}
+	slices.Reverse(jobs)
+	u.pick = &picker{kind: "tasks", title: "Tareas en segundo plano", jobs: jobs}
+	for _, j := range jobs {
+		state := "falló"
+		switch j.state() {
+		case "running":
+			state = "en marcha desde hace " + time.Since(j.started).Round(time.Second).String()
+		case "completed":
+			state = "terminada"
+		case "stopped":
+			state = "detenida"
+		}
+		u.pick.items = append(u.pick.items, menuItem{strings.ReplaceAll(j.command, "\n", " "), state})
+	}
+}
+
 func (u *ui) openSessions() {
 	entries, err := u.home.entries()
 	if err != nil {
@@ -931,16 +1067,44 @@ func (u *ui) pickKey(key tea.KeyMsg) tea.Cmd {
 	case "esc", "q":
 		u.pick = nil
 	case "d":
-		p.confirm = p.kind == "sessions"
+		switch p.kind {
+		case "sessions":
+			p.confirm = true
+		case "permissions":
+			if err := u.agent.perms.forget(p.items[p.index].value); err != nil {
+				u.failure(err)
+				return nil
+			}
+			u.openPermissions()
+		case "tasks":
+			j := p.jobs[p.index]
+			u.pick = nil
+			return func() tea.Msg {
+				j.stop()
+				return statusMsg("")
+			}
+		}
 	case "enter":
+		if p.kind == "config" {
+			u.changeSetting(p.index)
+			return nil
+		}
 		u.pick = nil
 		switch p.kind {
+		case "permissions":
+			return nil
+		case "tasks":
+			j := p.jobs[p.index]
+			u.report("$ " + j.command + "\n" + orDefault(j.output(), "(sin salida)"))
+			return nil
 		case "model":
 			u.model = p.items[p.index].value
+			u.save("model", u.model)
 			u.notice("Modelo: " + u.model)
 			return nil
 		case "effort":
 			u.agent.effort = effortLevels[p.index]
+			u.save("effort", u.agent.effort)
 			u.notice("Razonamiento: " + u.agent.effort)
 			return nil
 		case "rewind":
@@ -1042,6 +1206,12 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 		u.report(fmt.Sprintf(helpText, list.String()))
 	case "/effort":
 		u.openEffort()
+	case "/config":
+		u.openConfig(0)
+	case "/permissions":
+		u.openPermissions()
+	case "/tasks":
+		u.openTasks()
 	case "/rewind":
 		u.openRewind()
 	case "/compact":
@@ -1091,6 +1261,7 @@ func (u *ui) useWorkspace(store sessionStore, workspace string) error {
 		next.perms.setMode(u.agent.perms.currentMode())
 	}
 	next.front, next.effort = uiFrontend{u}, u.agent.effort
+	next.language, next.jobs = u.agent.language, u.agent.jobs
 	u.agent, u.store = next, store
 	u.todoList, u.contextTokens, u.pastes = nil, 0, map[string]string{}
 	return nil
@@ -1272,8 +1443,15 @@ func (u *ui) bottomView() string {
 	if u.pick != nil {
 		lines := append([]string{"", rule, styleBold.Render("  " + u.pick.title)}, u.rows(u.pick.items, u.pick.index, limit)...)
 		help := "↑/↓ mover · enter elegir · esc volver"
-		if u.pick.kind == "sessions" {
+		switch u.pick.kind {
+		case "sessions":
 			help = "↑/↓ mover · enter retomar · d eliminar · esc volver"
+		case "config":
+			help = "↑/↓ mover · enter cambiar · esc cerrar"
+		case "permissions":
+			help = "↑/↓ mover · d retirar · esc cerrar"
+		case "tasks":
+			help = "↑/↓ mover · enter ver salida · d detener · esc cerrar"
 		}
 		if u.pick.confirm {
 			help = styleWarn.Render("¿Eliminar esta conversación? s = sí, otra tecla = no")
@@ -1300,7 +1478,7 @@ func askTitle(a action) string {
 	case actionPlan:
 		return "¿Seguir con este plan?"
 	case actionWeb:
-		return "¿Buscar en la web? DeepSeek puede cobrar la consulta."
+		return "¿Consultar la web? DeepSeek puede cobrar la consulta."
 	}
 	return "¿Permitir esta lectura?"
 }
@@ -1327,6 +1505,9 @@ func (u *ui) footer() string {
 	}
 	if u.contextTokens >= 1000 {
 		right += fmt.Sprintf(" · %dk tokens", u.contextTokens/1000)
+	}
+	if running := u.agent.jobs.running(); running > 0 {
+		right = fmt.Sprintf("%d en segundo plano · ", running) + right
 	}
 	right = styleDim.Render(terminalText(right))
 	if gap := u.width - 1 - ansi.StringWidth(left) - ansi.StringWidth(right); gap > 0 {

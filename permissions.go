@@ -138,6 +138,37 @@ func (p *permissions) remember(rule string) error {
 	return writePrivateFile(filepath.Dir(p.file), p.file, append(data, '\n'))
 }
 
+func (p *permissions) list() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.rules)
+}
+
+func (p *permissions) forget(rule string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	is := func(saved string) bool { return saved == rule }
+	if p.file != "" {
+		saved, err := p.load()
+		if err != nil {
+			return err
+		}
+		saved[p.workspace] = slices.DeleteFunc(saved[p.workspace], is)
+		if len(saved[p.workspace]) == 0 {
+			delete(saved, p.workspace)
+		}
+		data, err := json.MarshalIndent(saved, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writePrivateFile(filepath.Dir(p.file), p.file, append(data, '\n')); err != nil {
+			return err
+		}
+	}
+	p.rules = slices.DeleteFunc(p.rules, is)
+	return nil
+}
+
 func (p *permissions) check(a action) verdict {
 	p.mu.Lock()
 	defer p.mu.Unlock()

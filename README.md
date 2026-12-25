@@ -10,7 +10,7 @@ Es un proyecto independiente, sin relación con DeepSeek.
 
 ## Instalación
 
-Necesitas Linux, Go 1.26 o posterior, [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) y una clave de DeepSeek. Bubblewrap (`bwrap`) solo hace falta para la opción `-sandbox`.
+Necesitas Linux, Go 1.26 o posterior, [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) y una clave de DeepSeek. Son opcionales Bubblewrap (`bwrap`), para `-sandbox`, y poppler (`pdftotext`), para leer PDF.
 
 ```bash
 mkdir -p bin "$HOME/.local/bin"
@@ -58,9 +58,9 @@ Los comandos se ejecutan **en tu sistema real**, con red y con acceso a tus arch
 
 - Las consultas sencillas dentro del proyecto, como `ls`, `cat archivo` o `git status`, no preguntan.
 - Editar rutas fuera del proyecto o sensibles (`.env`, `.git`, `.ssh`…) siempre pregunta, también en modo automático. Leerlas también pregunta, salvo que elijas no volver a preguntar. Estas protecciones no limitan lo que hace un comando que ya autorizaste.
-- «No volver a preguntar» guarda el permiso para ese proyecto en `~/.config/deepseek-cli/permissions.json`. Borra la regla de ese archivo para retirarlo.
+- «No volver a preguntar» guarda el permiso para ese proyecto en `~/.config/deepseek-cli/permissions.json`. Usa `/permissions` para retirarlo.
 
-Los mensajes, los archivos leídos y los resultados de los comandos se envían a la API de DeepSeek. La búsqueda web puede generar un cargo por consulta. [Documentación de Search & Fetch](https://api-docs.deepseek.com/guides/search/)
+Los mensajes, los archivos leídos y los resultados de los comandos se envían a la API de DeepSeek. Buscar en la web y leer páginas pasa por los servidores de DeepSeek y puede generar un cargo por consulta. [Documentación de Search & Fetch](https://api-docs.deepseek.com/guides/search/)
 
 ## Atajos
 
@@ -72,6 +72,7 @@ Los mensajes, los archivos leídos y los resultados de los comandos se envían a
 | `↑ / ↓` | Recorre los mensajes anteriores. |
 | `@archivo` | Menciona un archivo del proyecto. |
 | `!comando` | Ejecuta un comando tú mismo. El agente ve el resultado en el siguiente mensaje. |
+| `Ctrl+O` | Muestra u oculta la salida completa de las herramientas y el razonamiento. |
 | `Ctrl+V` | Pega una imagen con `deepseek-flash`. Usa `wl-paste` o `xclip`. |
 | Rueda, `PgUp / PgDn` | Recorre la conversación. `Ctrl+Fin` vuelve al final. |
 | Arrastrar con el ratón | Selecciona y copia texto. Usa `wl-copy` o `xclip`. |
@@ -89,6 +90,9 @@ Los mensajes, los archivos leídos y los resultados de los comandos se envían a
 | `/context` | Muestra cuánto contexto se usa y en qué. |
 | `/cost` | Muestra los tokens y el costo estimado. |
 | `/init` | Analiza el proyecto y crea `DEEPSEEK.md`. |
+| `/config` | Ajusta modelo, razonamiento, modo, tema, idioma y aislamiento. |
+| `/permissions` | Muestra y retira los permisos guardados del proyecto. |
+| `/tasks` | Muestra la salida de las tareas en segundo plano y las detiene. |
 | `/new` | Empieza una conversación nueva. |
 | `/sessions` | Retoma o elimina conversaciones de todos los directorios. |
 | `/continue` | Sigue con un turno sin terminar. |
@@ -103,6 +107,27 @@ Las conversaciones se guardan en `~/.config/deepseek-cli/sessions/`.
 ### Costo
 
 `/cost` es una estimación con los precios publicados en diciembre de 2026, incluida la tarifa doble en hora punta. La cifra oficial está en tu cuenta de DeepSeek.
+
+## Tareas en segundo plano
+
+El agente puede dejar en marcha servidores y procesos largos mientras sigue trabajando. Interrumpir un turno no los detiene; usa `/tasks`. Todos se detienen al cerrar el programa.
+
+## Configuración
+
+`/config` guarda tus preferencias en `~/.config/deepseek-cli/settings.json`. Las opciones de la línea de comandos tienen prioridad.
+
+```json
+{
+  "model": "deepseek-flash",
+  "effort": "high",
+  "mode": "normal",
+  "theme": "auto",
+  "language": "español",
+  "sandbox": false
+}
+```
+
+Temas: `auto`, `oscuro`, `claro` y `daltónico`. Los proyectos no pueden cambiar esta configuración.
 
 ## Memoria del proyecto
 

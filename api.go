@@ -30,6 +30,14 @@ func chatEndpoint() string {
 	return defaultEndpoint
 }
 
+func toolsEndpoint(name string) string {
+	base := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
+	if base == "" {
+		base = "https://api.deepseek.com"
+	}
+	return base + "/v1/tools/" + name
+}
+
 type toolFunction struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`

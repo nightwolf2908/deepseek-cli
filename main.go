@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func readAPIKey() (string, error) {
 	if key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); key != "" {
@@ -78,10 +79,14 @@ func writePrivateFile(dir, path string, data []byte) error {
 }
 
 func run() error {
-	model := flag.String("model", deepSeekModels[0], "modelo de DeepSeek")
-	modeName := flag.String("mode", "normal", "permisos: "+strings.Join(modeNames[:], ", "))
-	sandbox := flag.Bool("sandbox", false, "ejecuta los comandos con Bubblewrap, sin red")
-	effort := flag.String("effort", defaultEffort, "razonamiento: "+strings.Join(effortLevels, ", "))
+	config, err := loadSettings()
+	if err != nil {
+		return err
+	}
+	model := flag.String("model", config.Model, "modelo de DeepSeek")
+	modeName := flag.String("mode", config.Mode, "permisos: "+strings.Join(modeNames[:], ", "))
+	sandbox := flag.Bool("sandbox", config.Sandbox, "ejecuta los comandos con Bubblewrap, sin red")
+	effort := flag.String("effort", config.Effort, "razonamiento: "+strings.Join(effortLevels, ", "))
 	var resumeLast, chooseSession bool
 	flag.BoolVar(&resumeLast, "continue", false, "retoma la última conversación de este directorio")
 	flag.BoolVar(&resumeLast, "c", false, "igual que -continue")
@@ -142,7 +147,8 @@ func run() error {
 		return err
 	}
 	assistant.perms.setMode(mode)
-	assistant.effort = *effort
+	assistant.effort, assistant.language = *effort, config.Language
+	defer assistant.jobs.stopAll()
 	var last sessionEntry
 	if resumeLast {
 		if last, err = store.latest(); err != nil {
@@ -175,7 +181,7 @@ func run() error {
 		return errors.Join(err, store.save(&session))
 	}
 
-	ui := newUI(assistant, store, client, key, *model, lipgloss.HasDarkBackground())
+	ui := newUI(assistant, store, client, key, *model, config, lipgloss.HasDarkBackground())
 	switch {
 	case resumeLast:
 		if err := ui.resume(last); err != nil {
@@ -187,6 +193,14 @@ func run() error {
 	}
 	program := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	ui.send = program.Send
+	// Si se cierra la ventana, hay que salir por la vía normal para detener
+	// las tareas en segundo plano.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	go func() {
+		<-hangup
+		program.Quit()
+	}()
 	_, err = program.Run()
 	ui.shutdown()
 	if err == nil && ui.session.ID != "" {

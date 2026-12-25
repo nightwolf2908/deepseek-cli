@@ -28,6 +28,7 @@ func (f *fakeFrontend) textEnd()                       {}
 func (f *fakeFrontend) toolStart(action)               {}
 func (f *fakeFrontend) toolEnd(_ action, r toolResult) { f.results = append(f.results, r) }
 func (f *fakeFrontend) todos([]todoItem)               {}
+func (f *fakeFrontend) notice(string)                  {}
 func (f *fakeFrontend) usage(tokenUsage)               {}
 func (f *fakeFrontend) status(string)                  {}
 func (f *fakeFrontend) ask(_ context.Context, a action) decision {

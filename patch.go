@@ -35,17 +35,17 @@ func readTextFile(path string) (string, fs.FileMode, error) {
 		return "", 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", 0, errors.New("se esperaba un archivo normal")
+		return "", 0, errors.New("expected a regular file")
 	}
 	if info.Size() > maxEditSize {
-		return "", 0, errors.New("el archivo supera los 8 MiB")
+		return "", 0, errors.New("the file is larger than 8 MiB")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", 0, err
 	}
 	if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
-		return "", 0, errors.New("el archivo no es texto UTF-8")
+		return "", 0, errors.New("the file is not UTF-8 text")
 	}
 	return string(data), info.Mode().Perm(), nil
 }
@@ -66,9 +66,9 @@ func planReplacement(path string, edit fileEdit) (plannedEdit, error) {
 	count := strings.Count(before, old)
 	switch {
 	case count == 0:
-		return plannedEdit{}, errors.New("old_string no aparece en el archivo")
+		return plannedEdit{}, errors.New("old_string was not found in the file")
 	case count > 1 && !edit.ReplaceAll:
-		return plannedEdit{}, fmt.Errorf("old_string aparece %d veces; añade contexto o usa replace_all", count)
+		return plannedEdit{}, fmt.Errorf("old_string appears %d times; add context or use replace_all", count)
 	}
 	return checkedPlan(plannedEdit{path: path, before: before, after: strings.ReplaceAll(before, old, replacement), mode: mode})
 }
@@ -82,14 +82,14 @@ func planWrite(path, content string, overwrite bool) (plannedEdit, error) {
 		return plannedEdit{}, err
 	}
 	if !overwrite {
-		return plannedEdit{}, errors.New("el archivo ya existe; indica old_string")
+		return plannedEdit{}, errors.New("the file already exists; provide old_string")
 	}
 	return checkedPlan(plannedEdit{path: path, before: before, after: content, mode: mode})
 }
 
 func checkedPlan(change plannedEdit) (plannedEdit, error) {
 	if len(change.after) > maxEditSize || !utf8.ValidString(change.after) || strings.ContainsRune(change.after, 0) {
-		return plannedEdit{}, errors.New("el resultado debe ser texto UTF-8 de hasta 8 MiB")
+		return plannedEdit{}, errors.New("the result must be UTF-8 text up to 8 MiB")
 	}
 	return change, nil
 }
@@ -142,7 +142,7 @@ func applyPlan(ctx context.Context, planned []plannedEdit) error {
 			}
 		}
 		if err != nil {
-			return errors.Join(fmt.Errorf("no se pudo modificar %q: %w", change.path, err), rollbackPlan(planned[:i]))
+			return errors.Join(fmt.Errorf("could not change %q: %w", change.path, err), rollbackPlan(planned[:i]))
 		}
 	}
 	return nil
@@ -167,13 +167,13 @@ func checkOriginal(change plannedEdit) error {
 		if _, err := os.Lstat(change.path); errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("%q apareció mientras se preparaba el cambio", change.path)
+		return fmt.Errorf("%q appeared while the change was being prepared", change.path)
 	}
 	current, mode, err := readTextFile(change.path)
 	if err == nil && current == change.before && mode == change.mode {
 		return nil
 	}
-	return fmt.Errorf("%q cambió mientras se preparaba la edición; vuelve a leerlo", change.path)
+	return fmt.Errorf("%q changed while the edit was being prepared; read it again", change.path)
 }
 
 func rollbackPlan(applied []plannedEdit) error {
@@ -184,7 +184,7 @@ func rollbackPlan(applied []plannedEdit) error {
 		if err == nil {
 			switch {
 			case current != change.after || mode != change.mode:
-				err = errors.New("el archivo cambió después de la edición")
+				err = errors.New("the file changed after the edit")
 			case change.creating:
 				err = os.Remove(change.path)
 			default:
@@ -192,9 +192,9 @@ func rollbackPlan(applied []plannedEdit) error {
 			}
 		}
 		if err != nil {
-			result = errors.Join(result, fmt.Errorf("no se pudo deshacer %q: %w", change.path, err))
+			result = errors.Join(result, fmt.Errorf("could not roll back %q: %w", change.path, err))
 			if change.backup != "" {
-				result = errors.Join(result, fmt.Errorf("el original quedó en %q", change.backup))
+				result = errors.Join(result, fmt.Errorf("the original was kept at %q", change.backup))
 				change.backup = ""
 			}
 		}

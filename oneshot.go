@@ -28,9 +28,10 @@ func (f *plainFrontend) textEnd() {
 	f.wrote = false
 }
 
-func (f *plainFrontend) todos([]todoItem) {}
-func (f *plainFrontend) reasoning(string) {}
-func (f *plainFrontend) usage(tokenUsage) {}
+func (f *plainFrontend) todos([]todoItem)   {}
+func (f *plainFrontend) reasoning(string)   {}
+func (f *plainFrontend) usage(tokenUsage)   {}
+func (f *plainFrontend) notice(text string) { fmt.Fprintln(os.Stderr, terminalText(text)) }
 
 func (f *plainFrontend) status(text string) {
 	if text != "" {
@@ -48,10 +49,10 @@ func (f *plainFrontend) toolEnd(_ action, result toolResult) {
 
 func (f *plainFrontend) ask(ctx context.Context, a action) decision {
 	if f.tty == nil {
-		fmt.Fprintln(os.Stderr, "Hace falta una terminal para autorizar esta acción.")
+		fmt.Fprintln(os.Stderr, "A terminal is needed to approve this action.")
 		return decisionNo
 	}
-	fmt.Fprint(f.tty, "¿Permitir? [s/N] ")
+	fmt.Fprint(f.tty, "Allow? [y/N] ")
 	answer := make(chan string, 1)
 	go func() {
 		line, _ := bufio.NewReader(f.tty).ReadString('\n')
@@ -60,7 +61,7 @@ func (f *plainFrontend) ask(ctx context.Context, a action) decision {
 	select {
 	case <-ctx.Done():
 	case line := <-answer:
-		if line == "s" || line == "si" || line == "sí" || line == "y" {
+		if line == "y" || line == "yes" {
 			return decisionYes
 		}
 	}

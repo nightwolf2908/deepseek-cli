@@ -21,15 +21,18 @@ const (
 	modeCount
 )
 
-var modeNames = [...]string{"normal", "aceptar-ediciones", "plan", "auto"}
+var modeNames = [...]string{"normal", "accept-edits", "plan", "auto"}
 
 func (m permissionMode) String() string { return modeNames[m] }
 
 func parseMode(name string) (permissionMode, error) {
+	if name == "aceptar-ediciones" { // nombre anterior a la versión 0.5
+		name = modeNames[modeAcceptEdits]
+	}
 	if i := slices.Index(modeNames[:], name); i >= 0 {
 		return permissionMode(i), nil
 	}
-	return 0, fmt.Errorf("modo desconocido %q; usa %s", name, strings.Join(modeNames[:], ", "))
+	return 0, fmt.Errorf("unknown mode %q; use %s", name, strings.Join(modeNames[:], ", "))
 }
 
 type actionKind int
@@ -52,6 +55,7 @@ type action struct {
 	readOnly bool   // comando que solo consulta el proyecto
 	rule     string // regla que se guarda con "no volver a preguntar"
 	ruleText string
+	files    []string // archivos que edita, con ruta absoluta
 }
 
 type decision int
@@ -126,7 +130,7 @@ func (p *permissions) remember(rule string) error {
 	}
 	saved, err := p.load()
 	if err != nil {
-		return fmt.Errorf("no se pudo guardar el permiso: %w", err)
+		return fmt.Errorf("could not save the permission: %w", err)
 	}
 	if !slices.Contains(saved[p.workspace], rule) {
 		saved[p.workspace] = append(saved[p.workspace], rule)
@@ -337,5 +341,5 @@ func commandRule(command string) (rule, text string) {
 			return "Bash(" + prefix + " *)", prefix + " …"
 		}
 	}
-	return "Bash(=" + command + ")", "este comando exacto"
+	return "Bash(=" + command + ")", "this exact command"
 }

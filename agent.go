@@ -13,7 +13,7 @@ import (
 
 const maxAgentSteps = 200
 
-var errRejected = errors.New("acción rechazada por el usuario")
+var errRejected = errors.New("action rejected by the user")
 
 // frontend recibe lo que hace el agente. Lo implementan la interfaz
 // interactiva y la salida de texto para una sola consulta.
@@ -26,6 +26,7 @@ type frontend interface {
 	todos([]todoItem)
 	usage(tokenUsage)
 	status(string)
+	notice(string)
 	ask(context.Context, action) decision
 }
 
@@ -39,6 +40,8 @@ type agent struct {
 	model      string
 	language   string
 	jobs       *jobList
+	hooks      hookSet
+	afterHook  func(path, content string) // un hook modificó un archivo recién editado
 	memory     *agentMemory
 	totals     *usageTotals
 	beforeEdit func([]plannedEdit) error // guarda los originales para /rewind
@@ -52,15 +55,15 @@ func newAgent(root string, sandbox bool) (*agent, error) {
 	}
 	return &agent{
 		root: resolved, sandbox: sandbox, perms: openPermissions(resolved),
-		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort, language: "español", jobs: &jobList{},
+		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort, language: "auto", jobs: &jobList{},
 		beforeEdit: func([]plannedEdit) error { return nil },
-		checkpoint: func([]message) error { return nil },
+		checkpoint: func([]message) error { return nil }, afterHook: func(string, string) {},
 	}, nil
 }
 
 func (a *agent) instructions() string {
 	var text strings.Builder
-	fmt.Fprintf(&text, "You are DeepSeek CLI, a coding agent working in the user's terminal. Respond in this language unless the user asks for another: %s.\n", a.language)
+	fmt.Fprintf(&text, "You are DeepSeek CLI, a coding agent working in the user's terminal. %s\n", languageRule(a.language))
 	text.WriteString(`
 - Be concise. Your text is rendered as Markdown in a terminal.
 - Inspect the relevant code before changing it, follow the project's conventions, and keep changes within the user's request.
@@ -86,7 +89,15 @@ func (a *agent) instructions() string {
 			fmt.Fprintf(&text, "\n# %s\n\n%s\n", file.path, file.text)
 		}
 	}
+	text.WriteString(skillList(a.skills()))
 	return text.String()
+}
+
+func languageRule(language string) string {
+	if language == "auto" {
+		return "Respond in the language the user writes in."
+	}
+	return "Respond in this language unless the user asks for another: " + language + "."
 }
 
 // respond ejecuta un turno completo. Siempre devuelve un historial válido para
@@ -121,7 +132,7 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		}
 		answer := reply.message
 		if err == nil && reply.finish != "stop" && reply.finish != "tool_calls" {
-			err = fmt.Errorf("DeepSeek interrumpió la respuesta: %s", reply.finish)
+			err = fmt.Errorf("DeepSeek cut the response short: %s", reply.finish)
 		}
 		if err != nil {
 			// El texto ya se mostró; las llamadas incompletas se descartan.
@@ -134,10 +145,11 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 			return history, err
 		}
 		if answer.Content == "" && len(answer.ToolCalls) == 0 {
-			return history, errors.New("DeepSeek devolvió una respuesta vacía")
+			return history, errors.New("DeepSeek returned an empty response")
 		}
 		history = append(history, answer)
 		if len(answer.ToolCalls) == 0 {
+			a.runHooks(ctx, hookStop, toolCall{}, action{}, "")
 			return history, nil
 		}
 		first := len(history)
@@ -158,7 +170,7 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 			}
 		}
 	}
-	return history, fmt.Errorf("se alcanzaron %d pasos; usa /continue para seguir", maxAgentSteps)
+	return history, fmt.Errorf("reached %d steps; use /continue to keep going", maxAgentSteps)
 }
 
 // execute escribe el resultado en slot. Solo devuelve un error cuando el turno
@@ -182,20 +194,31 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 		}
 	}
 	verdict := a.perms.check(tool.action)
+	if verdict != verdictDeny {
+		if reason := a.runHooks(ctx, hookBeforeTool, call, tool.action, ""); reason != "" {
+			slot.Content = "A hook configured by the user blocked this action. It was not performed. Do not work around it.\n" + reason
+			end(toolResult{summary: "Blocked by a hook: " + reason, failed: true})
+			return ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			end(toolResult{summary: "Interrupted", failed: true})
+			return err
+		}
+	}
 	if verdict == verdictDeny {
 		slot.Content = "Not allowed in plan mode. Only read-only operations are available."
-		end(toolResult{summary: "No disponible en modo plan", failed: true})
+		end(toolResult{summary: "Not available in plan mode", failed: true})
 		return nil
 	}
 	if verdict == verdictAsk {
 		answer := a.front.ask(ctx, tool.action)
 		if err := ctx.Err(); err != nil {
-			end(toolResult{summary: "Interrumpido", failed: true})
+			end(toolResult{summary: "Interrupted", failed: true})
 			return err
 		}
 		if answer == decisionNo {
 			slot.Content = "The user rejected this action. It was not performed."
-			end(toolResult{summary: "Rechazado", failed: true})
+			end(toolResult{summary: "Rejected", failed: true})
 			return errRejected
 		}
 		switch {
@@ -222,6 +245,15 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 		result.text = "(no output)"
 	}
 	slot.Content, slot.Image = result.text, result.image
+	if !result.failed {
+		comment := a.runHooks(ctx, hookAfterTool, call, tool.action, result.text)
+		note := a.refreshEdited(tool.action.files)
+		if comment != "" {
+			note += "\n[Hook feedback]\n" + comment
+			result.summary += "\nHook: " + comment
+		}
+		slot.Content += note
+	}
 	end(result)
 	return nil
 }

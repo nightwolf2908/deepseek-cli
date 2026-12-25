@@ -38,6 +38,7 @@ var agentTools = json.RawMessage(`[
 {"type":"function","function":{"name":"BashOutput","description":"Read the new output and status of a background command.","parameters":{"type":"object","properties":{"id":{"type":"string"},"wait":{"type":"integer","description":"Seconds to wait for it to finish, up to 60. Use it instead of polling."}},"required":["id"]}}},
 {"type":"function","function":{"name":"KillShell","description":"Stop a background command.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
 {"type":"function","function":{"name":"TodoWrite","description":"Replace the visible task list. Use it for work with three or more steps, keep one item in_progress, and mark items completed as soon as they are done.","parameters":{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["content","status"]}}},"required":["todos"]}}},
+{"type":"function","function":{"name":"Skill","description":"Load the full instructions of a skill listed in the system message.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}},
 {"type":"function","function":{"name":"WebSearch","description":"Search the public web. Query of 1 to 128 characters. Never include private project data or credentials. Cite the URLs you use.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
 {"type":"function","function":{"name":"WebFetch","description":"Read a public web page as Markdown. It cannot reach localhost or private networks; use Bash with curl for those. Never put private data in the URL.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
 {"type":"function","function":{"name":"CreatePDF","description":"Create a new PDF from plain text.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"text":{"type":"string"}},"required":["file_path","text"]}}},
@@ -82,6 +83,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		ID         string     `json:"id"`
 		Wait       int        `json:"wait"`
 		URL        string     `json:"url"`
+		Name       string     `json:"name"`
 		Todos      []todoItem `json:"todos"`
 		Query      string     `json:"query"`
 		Text       string     `json:"text"`
@@ -90,7 +92,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 	name := call.Function.Name
 	var none preparedTool
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-		return none, fmt.Errorf("argumentos no válidos para %s: %w", name, err)
+		return none, fmt.Errorf("invalid arguments for %s: %w", name, err)
 	}
 	switch name {
 	case "Read":
@@ -98,7 +100,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		if err != nil {
 			return none, err
 		}
-		act := action{kind: actionRead, title: "Leer(" + shown + ")", guarded: guarded, rule: "Read(" + path + ")", ruleText: "leer este archivo"}
+		act := action{kind: actionRead, title: "Read(" + shown + ")", guarded: guarded, rule: "Read(" + path + ")", ruleText: "reading this file"}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			return a.readAny(ctx, path, args.Offset, args.Limit)
 		}}, nil
@@ -109,7 +111,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			edits = []fileEdit{args.fileEdit}
 		}
 		if len(edits) == 0 || len(edits) > 32 {
-			return none, errors.New("indica entre 1 y 32 ediciones")
+			return none, errors.New("provide between 1 and 32 edits")
 		}
 		act := action{kind: actionEdit}
 		var planned []plannedEdit
@@ -121,7 +123,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 				return none, err
 			}
 			if seen[path] {
-				return none, fmt.Errorf("%s aparece más de una vez", shown)
+				return none, fmt.Errorf("%s appears more than once", shown)
 			}
 			seen[path] = true
 			var change plannedEdit
@@ -134,10 +136,11 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 				return none, fmt.Errorf("%s: %w", shown, err)
 			}
 			if !change.creating && a.seen[path] != change.before {
-				return none, fmt.Errorf("lee %s con Read antes de editarlo; no se ha leído o cambió desde entonces", shown)
+				return none, fmt.Errorf("use Read on %s before editing it; it was not read or it changed since then", shown)
 			}
 			act.guarded = act.guarded || guarded
 			names = append(names, shown)
+			act.files = append(act.files, path)
 			if len(edits) > 1 {
 				details = append(details, shown)
 			}
@@ -147,11 +150,11 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			}
 		}
 		if len(planned) == 0 {
-			return none, errors.New("la edición no cambia nada")
+			return none, errors.New("the edit does not change anything")
 		}
-		verb := "Editar"
+		verb := "Edit"
 		if name == "Write" {
-			verb = "Escribir"
+			verb = "Write"
 		}
 		act.title = verb + "(" + strings.Join(names, ", ") + ")"
 		act.detail = strings.Join(details, "\n")
@@ -170,7 +173,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			}
 			return toolResult{
 				text:    "Updated: " + strings.Join(names, ", "),
-				summary: fmt.Sprintf("Guardado: +%d −%d líneas", added, removed),
+				summary: fmt.Sprintf("Saved: +%d −%d lines", added, removed),
 			}, nil
 		}}, nil
 
@@ -179,20 +182,20 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			args.SearchPath = "."
 		}
 		if args.Pattern == "" || strings.ContainsRune(args.Pattern+args.Glob, 0) {
-			return none, errors.New("indica un patrón")
+			return none, errors.New("provide a pattern")
 		}
 		path, shown, guarded, err := a.locate(args.SearchPath)
 		if err != nil {
 			return none, err
 		}
-		title := fmt.Sprintf("Buscar(%q", args.Pattern)
+		title := fmt.Sprintf("Search(%q", args.Pattern)
 		if name == "Glob" {
-			title = "Archivos(" + args.Pattern
+			title = "Files(" + args.Pattern
 		}
 		if shown != "." {
-			title += " en " + shown
+			title += " in " + shown
 		}
-		act := action{kind: actionRead, title: title + ")", guarded: guarded, rule: "Search(" + path + ")", ruleText: "buscar en " + shown}
+		act := action{kind: actionRead, title: title + ")", guarded: guarded, rule: "Search(" + path + ")", ruleText: "searching in " + shown}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			if name == "Glob" {
 				return a.globFiles(ctx, path, args.Pattern)
@@ -202,7 +205,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 
 	case "Bash":
 		if strings.TrimSpace(args.Command) == "" || strings.ContainsRune(args.Command, 0) {
-			return none, errors.New("comando no válido")
+			return none, errors.New("invalid command")
 		}
 		timeout := 2 * time.Minute
 		if args.Timeout > 0 {
@@ -211,7 +214,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		act := action{kind: actionCommand, title: "Bash(" + args.Command + ")", readOnly: readOnlyCommand(a.root, args.Command)}
 		act.rule, act.ruleText = commandRule(args.Command)
 		if args.Background {
-			act.title += " en segundo plano"
+			act.title += " in background"
 			return preparedTool{act, func(context.Context) (toolResult, error) {
 				// No depende del turno: interrumpirlo no detiene la tarea.
 				cmd, err := a.shellCommand(context.Background(), args.Command, act.readOnly)
@@ -222,14 +225,14 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 				if err != nil {
 					return toolResult{}, err
 				}
-				return toolResult{text: "Running in background with id " + j.id, summary: "En marcha como " + j.id + " · /tasks"}, nil
+				return toolResult{text: "Running in background with id " + j.id, summary: "Running as " + j.id + " · /tasks"}, nil
 			}}, nil
 		}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			output, failed := a.runShell(ctx, args.Command, timeout, act.readOnly)
 			summary := output
 			if strings.TrimSpace(summary) == "" {
-				summary = "(sin salida)"
+				summary = "(no output)"
 			}
 			return toolResult{text: output, summary: summary, failed: failed}, nil
 		}}, nil
@@ -241,12 +244,12 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		}
 		command := excerpt(j.command, 80)
 		if name == "KillShell" {
-			return preparedTool{action{kind: actionRead, title: "Detener(" + j.id + ": " + command + ")"}, func(ctx context.Context) (toolResult, error) {
+			return preparedTool{action{kind: actionRead, title: "Stop(" + j.id + ": " + command + ")"}, func(ctx context.Context) (toolResult, error) {
 				j.stop()
-				return toolResult{text: j.read(ctx, 0), summary: "Tarea detenida"}, nil
+				return toolResult{text: j.read(ctx, 0), summary: "Task stopped"}, nil
 			}}, nil
 		}
-		return preparedTool{action{kind: actionRead, title: "Salida(" + j.id + ": " + command + ")"}, func(ctx context.Context) (toolResult, error) {
+		return preparedTool{action{kind: actionRead, title: "Output(" + j.id + ": " + command + ")"}, func(ctx context.Context) (toolResult, error) {
 			text := j.read(ctx, time.Duration(max(0, min(args.Wait, 60)))*time.Second)
 			return toolResult{text: text, summary: strings.TrimPrefix(text, "Status: ")}, nil
 		}}, nil
@@ -254,7 +257,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 	case "TodoWrite":
 		for _, todo := range args.Todos {
 			if !slices.Contains([]string{"pending", "in_progress", "completed"}, todo.Status) {
-				return none, fmt.Errorf("estado de tarea no válido: %q", todo.Status)
+				return none, fmt.Errorf("invalid task status: %q", todo.Status)
 			}
 		}
 		return preparedTool{action{kind: actionInternal}, func(context.Context) (toolResult, error) {
@@ -262,15 +265,25 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			return toolResult{text: "Task list updated."}, nil
 		}}, nil
 
+	case "Skill":
+		skills := a.skills()
+		i := slices.IndexFunc(skills, func(s customPrompt) bool { return s.name == args.Name })
+		if i < 0 {
+			return none, fmt.Errorf("there is no skill %q", args.Name)
+		}
+		return preparedTool{action{kind: actionRead, title: "Skill(" + args.Name + ")"}, func(context.Context) (toolResult, error) {
+			return toolResult{text: skills[i].skillText(), summary: "Skill loaded"}, nil
+		}}, nil
+
 	case "WebSearch":
-		act := action{kind: actionWeb, title: fmt.Sprintf("Web(%q)", args.Query), rule: "WebSearch", ruleText: "las búsquedas web"}
+		act := action{kind: actionWeb, title: fmt.Sprintf("Web(%q)", args.Query), rule: "WebSearch", ruleText: "web searches"}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			text, err := searchWeb(ctx, client, key, args.Query)
 			if err == nil && strings.Contains(text, "\nURL: ") {
 				a.totals.Searches++
 				a.totals.USD += searchPrice
 			}
-			return toolResult{text: text, summary: fmt.Sprintf("%d resultados", strings.Count(text, "\nURL: "))}, err
+			return toolResult{text: text, summary: fmt.Sprintf("%d results", strings.Count(text, "\nURL: "))}, err
 		}}, nil
 
 	case "WebFetch":
@@ -278,14 +291,14 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		if err != nil {
 			return none, err
 		}
-		act := action{kind: actionWeb, title: "Página(" + args.URL + ")", rule: "WebFetch(" + host + ")", ruleText: "páginas de " + host}
+		act := action{kind: actionWeb, title: "Fetch(" + args.URL + ")", rule: "WebFetch(" + host + ")", ruleText: "pages from " + host}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			text, err := fetchPage(ctx, client, key, args.URL)
 			if err == nil {
 				a.totals.Searches++
 				a.totals.USD += searchPrice
 			}
-			return toolResult{text: text, summary: fmt.Sprintf("%d líneas leídas", strings.Count(text, "\n")+1)}, err
+			return toolResult{text: text, summary: fmt.Sprintf("Read %d lines", strings.Count(text, "\n")+1)}, err
 		}}, nil
 
 	case "CreatePDF":
@@ -294,41 +307,41 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			return none, err
 		}
 		if !strings.EqualFold(filepath.Ext(path), ".pdf") {
-			return none, errors.New("el nombre debe terminar en .pdf")
+			return none, errors.New("the name must end in .pdf")
 		}
 		change := plannedEdit{path: path, mode: 0644, creating: true}
 		if err := checkOriginal(change); err != nil {
-			return none, fmt.Errorf("%s ya existe; elige otro nombre", shown)
+			return none, fmt.Errorf("%s already exists; choose another name", shown)
 		}
 		if change.after, err = plainTextPDF(args.Text); err != nil {
 			return none, err
 		}
-		act := action{kind: actionEdit, title: "PDF(" + shown + ")", detail: terminalText(args.Text), guarded: guarded}
+		act := action{kind: actionEdit, title: "PDF(" + shown + ")", detail: terminalText(args.Text), guarded: guarded, files: []string{path}}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			planned := []plannedEdit{change}
 			if err := a.beforeEdit(planned); err != nil {
 				return toolResult{}, err
 			}
-			return toolResult{text: "Created " + shown, summary: "PDF creado"}, applyPlan(ctx, planned)
+			return toolResult{text: "Created " + shown, summary: "PDF created"}, applyPlan(ctx, planned)
 		}}, nil
 
 	case "ExitPlanMode":
 		if a.perms.currentMode() != modePlan {
-			return none, errors.New("el modo plan no está activo")
+			return none, errors.New("plan mode is not active")
 		}
 		act := action{kind: actionPlan, title: "Plan", detail: args.Plan}
 		return preparedTool{act, func(context.Context) (toolResult, error) {
-			return toolResult{text: "The user approved the plan. Implement it now.", summary: "Plan aprobado"}, nil
+			return toolResult{text: "The user approved the plan. Implement it now.", summary: "Plan approved"}, nil
 		}}, nil
 	}
-	return none, fmt.Errorf("herramienta desconocida: %s", name)
+	return none, fmt.Errorf("unknown tool: %s", name)
 }
 
 // resolvePath devuelve una ruta absoluta sin enlaces simbólicos, aunque el
 // final todavía no exista, para que los permisos vean el destino real.
 func resolvePath(root, path string) (string, error) {
 	if path == "" || strings.ContainsRune(path, 0) {
-		return "", errors.New("indica una ruta")
+		return "", errors.New("provide a path")
 	}
 	if rest, ok := strings.CutPrefix(path, "~/"); ok {
 		home, err := os.UserHomeDir()
@@ -351,7 +364,7 @@ func resolvePath(root, path string) (string, error) {
 			return "", err
 		}
 		if _, err := os.Lstat(current); err == nil {
-			return "", fmt.Errorf("%s es un enlace simbólico roto", current)
+			return "", fmt.Errorf("%s is a broken symbolic link", current)
 		}
 		missing = filepath.Join(filepath.Base(current), missing)
 	}
@@ -364,7 +377,7 @@ func (a *agent) locate(path string) (resolved, shown string, guarded bool, err e
 	}
 	if config, err := os.UserConfigDir(); err == nil {
 		if secret, err := resolvePath(a.root, filepath.Join(config, "deepseek-cli", "api-key")); err == nil && secret == resolved {
-			return "", "", false, errors.New("la clave de la API no está disponible para el agente")
+			return "", "", false, errors.New("the API key is not available to the agent")
 		}
 	}
 	if !insideDir(a.root, resolved) {
@@ -380,7 +393,7 @@ func (a *agent) readFile(path string, offset, limit int) (toolResult, error) {
 		return toolResult{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return toolResult{}, errors.New("se esperaba un archivo; usa Glob para ver un directorio")
+		return toolResult{}, errors.New("expected a file; use Glob to list a directory")
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -413,14 +426,14 @@ func (a *agent) readAny(ctx context.Context, path string, offset, limit int) (to
 
 func (a *agent) readImage(path string) (toolResult, error) {
 	if !supportsImages(a.model) {
-		return toolResult{}, fmt.Errorf("%s no admite imágenes; el usuario puede elegir deepseek-flash con /model", a.model)
+		return toolResult{}, fmt.Errorf("%s does not support images; the user can choose deepseek-flash with /model", a.model)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return toolResult{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxImageFile {
-		return toolResult{}, errors.New("se esperaba una imagen de hasta 10 MiB")
+		return toolResult{}, errors.New("expected an image of up to 10 MiB")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -428,10 +441,10 @@ func (a *agent) readImage(path string) (toolResult, error) {
 	}
 	mime := http.DetectContentType(data)
 	if !slices.Contains(clipboardImageTypes, mime) {
-		return toolResult{}, errors.New("el archivo no es una imagen PNG, JPEG, WebP ni GIF")
+		return toolResult{}, errors.New("the file is not a PNG, JPEG, WebP or GIF image")
 	}
 	return toolResult{
-		text: "Image: " + filepath.Base(path), summary: fmt.Sprintf("Imagen leída (%d KB)", (len(data)+1023)/1024),
+		text: "Image: " + filepath.Base(path), summary: fmt.Sprintf("Read image (%d KB)", (len(data)+1023)/1024),
 		image: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data),
 	}, nil
 }
@@ -439,7 +452,7 @@ func (a *agent) readImage(path string) (toolResult, error) {
 func readPDF(ctx context.Context, path string, offset, limit int) (toolResult, error) {
 	tool, err := exec.LookPath("pdftotext")
 	if err != nil {
-		return toolResult{}, errors.New("para leer PDF instala poppler (pdftotext)")
+		return toolResult{}, errors.New("install poppler (pdftotext) to read PDFs")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -448,7 +461,7 @@ func readPDF(ctx context.Context, path string, offset, limit int) (toolResult, e
 	text.limit = 16 << 20
 	cmd.Stdout, cmd.Stderr = &text, &problem
 	if err := cmd.Run(); err != nil {
-		return toolResult{}, fmt.Errorf("no se pudo leer el PDF: %w: %s", err, problem.String())
+		return toolResult{}, fmt.Errorf("could not read the PDF: %w: %s", err, problem.String())
 	}
 	// pdftotext separa las páginas con un salto de página.
 	pages := strings.Split(strings.TrimSuffix(text.String(), "\f"), "\f")
@@ -459,10 +472,10 @@ func readPDF(ctx context.Context, path string, offset, limit int) (toolResult, e
 		fmt.Fprintf(&out, "[Page %d]\n%s\n", i+1, strings.TrimRight(page, "\n"))
 	}
 	if empty {
-		return toolResult{}, errors.New("el PDF no contiene texto; puede ser un documento escaneado")
+		return toolResult{}, errors.New("the PDF has no text; it may be a scanned document")
 	}
 	result, err := numberedLines(strings.NewReader(out.String()), max(1, offset), limit)
-	result.summary += fmt.Sprintf(" de un PDF de %d páginas", len(pages))
+	result.summary += fmt.Sprintf(" of a %d-page PDF", len(pages))
 	return result, err
 }
 
@@ -490,7 +503,7 @@ func numberedLines(source io.Reader, offset, limit int) (toolResult, error) {
 			break
 		}
 		if strings.ContainsRune(line, 0) {
-			return toolResult{}, errors.New("el archivo parece binario")
+			return toolResult{}, errors.New("the file looks binary")
 		}
 		line = strings.ToValidUTF8(line, "�")
 		if cut {
@@ -501,14 +514,14 @@ func numberedLines(source io.Reader, offset, limit int) (toolResult, error) {
 	}
 	if shown == 0 {
 		if number > 0 {
-			return toolResult{}, fmt.Errorf("el archivo tiene %d líneas", number)
+			return toolResult{}, fmt.Errorf("the file has %d lines", number)
 		}
 		text.WriteString("(empty file)")
 	}
 	if more {
 		fmt.Fprintf(&text, "[More lines follow. Continue with offset=%d.]\n", offset+shown)
 	}
-	return toolResult{text: text.String(), summary: fmt.Sprintf("%d líneas leídas", shown)}, nil
+	return toolResult{text: text.String(), summary: fmt.Sprintf("Read %d lines", shown)}, nil
 }
 
 // readBoundedLine lee una línea completa sin guardar en memoria más de lo que
@@ -557,10 +570,10 @@ func runSearch(cmd *exec.Cmd) (string, error) {
 		return "", nil
 	}
 	if errors.Is(err, exec.ErrNotFound) {
-		return "", errors.New("instala ripgrep (rg) para buscar en el proyecto")
+		return "", errors.New("install ripgrep (rg) to search the project")
 	}
 	if err != nil {
-		return "", fmt.Errorf("falló la búsqueda: %w: %s", err, output.String())
+		return "", fmt.Errorf("search failed: %w: %s", err, output.String())
 	}
 	return output.String(), nil
 }
@@ -578,7 +591,7 @@ func (a *agent) listFiles(ctx context.Context, dir, pattern string) ([]string, e
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, errors.New("instala ripgrep (rg) para buscar en el proyecto")
+		return nil, errors.New("install ripgrep (rg) to search the project")
 	}
 	var files []string
 	scanner := bufio.NewScanner(pipe)
@@ -596,7 +609,7 @@ func (a *agent) globFiles(ctx context.Context, dir, pattern string) (toolResult,
 		return toolResult{}, err
 	}
 	if len(files) == 0 {
-		return toolResult{text: "No files found.", summary: "Sin resultados"}, nil
+		return toolResult{text: "No files found.", summary: "No results"}, nil
 	}
 	type entry struct {
 		path     string
@@ -621,7 +634,7 @@ func (a *agent) globFiles(ctx context.Context, dir, pattern string) (toolResult,
 		}
 		fmt.Fprintln(&text, entry.path)
 	}
-	return toolResult{text: text.String(), summary: fmt.Sprintf("%d archivos", len(entries))}, nil
+	return toolResult{text: text.String(), summary: fmt.Sprintf("%d files", len(entries))}, nil
 }
 
 func (a *agent) grepFiles(ctx context.Context, path, pattern, glob, mode string, ignoreCase bool, around int) (toolResult, error) {
@@ -639,7 +652,7 @@ func (a *agent) grepFiles(ctx context.Context, path, pattern, glob, mode string,
 			args = append(args, fmt.Sprintf("--context=%d", min(around, 20)))
 		}
 	default:
-		return toolResult{}, fmt.Errorf("output_mode no válido: %q", mode)
+		return toolResult{}, fmt.Errorf("invalid output_mode: %q", mode)
 	}
 	if ignoreCase {
 		args = append(args, "--ignore-case")
@@ -659,9 +672,9 @@ func (a *agent) grepFiles(ctx context.Context, path, pattern, glob, mode string,
 		return toolResult{}, err
 	}
 	if text == "" {
-		return toolResult{text: "No matches.", summary: "Sin resultados"}, nil
+		return toolResult{text: "No matches.", summary: "No results"}, nil
 	}
-	return toolResult{text: text, summary: fmt.Sprintf("%d líneas de resultados", strings.Count(text, "\n"))}, nil
+	return toolResult{text: text, summary: fmt.Sprintf("%d result lines", strings.Count(text, "\n"))}, nil
 }
 
 // shellCommand prepara un comando con el entorno y el aislamiento comunes.
@@ -723,7 +736,7 @@ func (a *agent) runShell(ctx context.Context, command string, timeout time.Durat
 func sandboxCommand(ctx context.Context, root, command string) (*exec.Cmd, error) {
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
-		return nil, errors.New("la opción -sandbox necesita Bubblewrap (bwrap)")
+		return nil, errors.New("the -sandbox option needs Bubblewrap (bwrap)")
 	}
 	args := []string{
 		"--unshare-all", "--die-with-parent", "--new-session", "--clearenv",

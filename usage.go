@@ -63,21 +63,21 @@ func (t *usageTotals) add(model string, u tokenUsage, at time.Time) {
 
 func (t usageTotals) report() string {
 	if t.Requests == 0 && t.Searches == 0 {
-		return "Todavía no hay consumo en esta conversación."
+		return "There is no usage in this conversation yet."
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "Consumo de esta conversación\n\n")
-	fmt.Fprintf(&out, "  Costo estimado      $%.4f USD\n", t.USD)
-	fmt.Fprintf(&out, "  Entrada nueva       %s tokens\n", thousands(t.CacheMiss))
-	fmt.Fprintf(&out, "  Entrada en caché    %s tokens\n", thousands(t.CacheHit))
-	fmt.Fprintf(&out, "  Salida              %s tokens\n", thousands(t.Output))
-	fmt.Fprintf(&out, "  Peticiones          %d\n", t.Requests)
+	fmt.Fprintf(&out, "Usage in this conversation\n\n")
+	fmt.Fprintf(&out, "  Estimated cost      $%.4f USD\n", t.USD)
+	fmt.Fprintf(&out, "  New input           %s tokens\n", thousands(t.CacheMiss))
+	fmt.Fprintf(&out, "  Cached input        %s tokens\n", thousands(t.CacheHit))
+	fmt.Fprintf(&out, "  Output              %s tokens\n", thousands(t.Output))
+	fmt.Fprintf(&out, "  Requests            %d\n", t.Requests)
 	if t.Searches > 0 {
-		fmt.Fprintf(&out, "  Consultas web       %d\n", t.Searches)
+		fmt.Fprintf(&out, "  Web requests        %d\n", t.Searches)
 	}
-	out.WriteString("\nCálculo con los precios publicados en diciembre de 2026. No incluye respuestas interrumpidas.")
+	out.WriteString("\nBased on the prices published in December 2026. Interrupted responses are not included.")
 	if t.Unpriced {
-		out.WriteString("\nFalta el costo de un modelo sin precio conocido.")
+		out.WriteString("\nThe cost of a model without a known price is missing.")
 	}
 	return out.String()
 }
@@ -85,7 +85,7 @@ func (t usageTotals) report() string {
 func thousands(n int) string {
 	text := fmt.Sprint(n)
 	for i := len(text) - 3; i > 0; i -= 3 {
-		text = text[:i] + "." + text[i:]
+		text = text[:i] + "," + text[i:]
 	}
 	return text
 }
@@ -107,35 +107,35 @@ func (a *agent) contextReport(history []message, exact int) string {
 		name string
 		size int
 	}{
-		{"Instrucciones", tokens(len(a.instructions()) - memory)},
-		{"Herramientas", tokens(len(agentTools))},
-		{"Memoria", tokens(memory)},
-		{"Resumen anterior", tokens(len(a.memory.Summary))},
-		{"Conversación", tokens(conversation)},
+		{"Instructions", tokens(len(a.instructions()) - memory)},
+		{"Tools", tokens(len(agentTools))},
+		{"Memory", tokens(memory)},
+		{"Earlier summary", tokens(len(a.memory.Summary))},
+		{"Conversation", tokens(conversation)},
 	}
 	total := 0
 	for _, part := range parts {
 		total += part.size
 	}
-	label := "estimado"
+	label := "estimated"
 	if exact > 0 {
-		total, label = exact, "según la última respuesta"
+		total, label = exact, "from the last response"
 	}
 	const width = 40
 	used := min(width, (total*width+contextWindow-1)/contextWindow)
 	var out strings.Builder
-	fmt.Fprintf(&out, "Contexto: %s de %s tokens (%.1f %%, %s)\n", thousands(total), thousands(contextWindow), float64(total)*100/contextWindow, label)
-	fmt.Fprintf(&out, "%s%s\n\nReparto aproximado\n", strings.Repeat("█", used), strings.Repeat("░", width-used))
+	fmt.Fprintf(&out, "Context: %s of %s tokens (%.1f%%, %s)\n", thousands(total), thousands(contextWindow), float64(total)*100/contextWindow, label)
+	fmt.Fprintf(&out, "%s%s\n\nApproximate breakdown\n", strings.Repeat("█", used), strings.Repeat("░", width-used))
 	for _, part := range parts {
 		fmt.Fprintf(&out, "  %-18s %s\n", part.name, thousands(part.size))
 	}
 	if len(files) > 0 {
-		out.WriteString("\nArchivos de memoria\n")
+		out.WriteString("\nMemory files\n")
 		for _, file := range files {
 			fmt.Fprintf(&out, "  %s\n", file.path)
 		}
 	} else {
-		out.WriteString("\nSin archivos de memoria. Usa /init para crear DEEPSEEK.md.\n")
+		out.WriteString("\nNo memory files. Use /init to create DEEPSEEK.md.\n")
 	}
 	return strings.TrimRight(out.String(), "\n")
 }

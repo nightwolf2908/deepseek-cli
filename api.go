@@ -151,7 +151,7 @@ func readStream(input io.Reader, onText, onReasoning func(string)) (streamedRepl
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return finish(fmt.Errorf("respuesta no válida de DeepSeek: %w", err))
+			return finish(fmt.Errorf("invalid response from DeepSeek: %w", err))
 		}
 		if chunk.Error != nil {
 			return finish(errors.New(chunk.Error.Message))
@@ -176,7 +176,7 @@ func readStream(input io.Reader, onText, onReasoning func(string)) (streamedRepl
 		}
 		for _, delta := range choice.Delta.ToolCalls {
 			if delta.Index < 0 || delta.Index > 127 {
-				return finish(errors.New("DeepSeek envió un índice de herramienta no válido"))
+				return finish(errors.New("DeepSeek sent an invalid tool index"))
 			}
 			for len(reply.message.ToolCalls) <= delta.Index {
 				reply.message.ToolCalls = append(reply.message.ToolCalls, toolCall{Type: "function"})

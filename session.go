@@ -70,7 +70,7 @@ func (s sessionStore) save(session *savedSession) error {
 			snapshot.ID = strings.ToLower(rand.Text())
 		} else if _, err := os.Stat(filepath.Join(s.dir, snapshot.ID+".json")); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return errors.New("esta conversación se eliminó; usa /new para empezar otra")
+				return errors.New("this conversation was deleted; use /new to start another")
 			}
 			return err
 		}
@@ -87,7 +87,7 @@ func (s sessionStore) save(session *savedSession) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("no se pudo guardar la conversación: %w", err)
+		return fmt.Errorf("could not save the conversation: %w", err)
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func conversationTitle(messages []message) string {
 			}
 		}
 	}
-	return "Conversación sin título"
+	return "Untitled conversation"
 }
 
 // New session files put their title and directory before the message history.
@@ -238,7 +238,7 @@ func (s sessionStore) latest() (sessionEntry, error) {
 		return sessionEntry{}, err
 	}
 	if len(entries) == 0 {
-		return sessionEntry{}, errors.New("no hay conversaciones guardadas en este directorio")
+		return sessionEntry{}, errors.New("there are no saved conversations in this directory")
 	}
 	return slices.MaxFunc(entries, func(a, b sessionEntry) int { return a.modified.Compare(b.modified) }), nil
 }
@@ -262,7 +262,7 @@ func (s sessionStore) appendEntries(entries []sessionEntry) ([]sessionEntry, err
 		}
 		title, workspace := readSessionMetadata(filepath.Join(s.dir, file.Name()))
 		if title == "" {
-			title = "Conversación sin título"
+			title = "Untitled conversation"
 		}
 		entries = append(entries, sessionEntry{
 			id: id, title: title, modified: info.ModTime(),
@@ -275,17 +275,17 @@ func (s sessionStore) appendEntries(entries []sessionEntry) ([]sessionEntry, err
 func (s sessionStore) load(id string) (savedSession, error) {
 	var session savedSession
 	if !validSessionID(id) {
-		return session, errors.New("identificador de sesión no válido")
+		return session, errors.New("invalid session ID")
 	}
 	data, err := os.ReadFile(filepath.Join(s.dir, id+".json"))
 	if err != nil {
-		return session, fmt.Errorf("no se pudo abrir la conversación: %w", err)
+		return session, fmt.Errorf("could not open the conversation: %w", err)
 	}
 	if err := json.Unmarshal(data, &session); err != nil {
-		return session, fmt.Errorf("la conversación guardada no es válida: %w", err)
+		return session, fmt.Errorf("the saved conversation is not valid: %w", err)
 	}
 	if session.ID != id {
-		return savedSession{}, errors.New("el identificador no coincide con el nombre del archivo")
+		return savedSession{}, errors.New("the session ID does not match the file name")
 	}
 	if session.Title == "" {
 		session.Title = conversationTitle(session.Messages)
@@ -296,7 +296,7 @@ func (s sessionStore) load(id string) (savedSession, error) {
 
 func (s sessionStore) delete(id string) error {
 	if !validSessionID(id) {
-		return errors.New("identificador de sesión no válido")
+		return errors.New("invalid session ID")
 	}
 	if err := s.withWriteLock(func() error {
 		if err := os.Remove(filepath.Join(s.dir, id+".json")); err != nil {
@@ -304,7 +304,7 @@ func (s sessionStore) delete(id string) error {
 		}
 		return os.RemoveAll(s.backupDir(id))
 	}); err != nil {
-		return fmt.Errorf("no se pudo eliminar la conversación: %w", err)
+		return fmt.Errorf("could not delete the conversation: %w", err)
 	}
 	return nil
 }

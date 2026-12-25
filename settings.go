@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-var themeNames = []string{"auto", "oscuro", "claro", "daltónico"}
+var themeNames = []string{"auto", "dark", "light", "colorblind"}
 
 // settings son las preferencias del usuario. No se leen del proyecto: un
 // repositorio ajeno no debe poder cambiar permisos ni el sandbox.
@@ -24,18 +24,18 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{Model: deepSeekModels[0], Effort: defaultEffort, Mode: modeNames[0], Theme: themeNames[0], Language: "español"}
+	return settings{Model: deepSeekModels[0], Effort: defaultEffort, Mode: modeNames[0], Theme: themeNames[0], Language: "auto"}
 }
 
 func (s settings) validate() error {
 	if s.Model == "" || s.Language == "" {
-		return errors.New("model y language no pueden estar vacíos")
+		return errors.New("model and language cannot be empty")
 	}
 	if !slices.Contains(effortLevels, s.Effort) {
-		return fmt.Errorf("razonamiento desconocido %q; usa %s", s.Effort, strings.Join(effortLevels, ", "))
+		return fmt.Errorf("unknown reasoning effort %q; use %s", s.Effort, strings.Join(effortLevels, ", "))
 	}
 	if !slices.Contains(themeNames, s.Theme) {
-		return fmt.Errorf("tema desconocido %q; usa %s", s.Theme, strings.Join(themeNames, ", "))
+		return fmt.Errorf("unknown theme %q; use %s", s.Theme, strings.Join(themeNames, ", "))
 	}
 	_, err := parseMode(s.Mode)
 	return err
@@ -59,11 +59,18 @@ func loadSettings() (settings, error) {
 	if err == nil {
 		err = json.Unmarshal(data, &s)
 	}
+	// Nombres anteriores a la versión 0.5.
+	if name, ok := map[string]string{"oscuro": "dark", "claro": "light", "daltónico": "colorblind"}[s.Theme]; ok {
+		s.Theme = name
+	}
+	if s.Mode == "aceptar-ediciones" {
+		s.Mode = modeNames[modeAcceptEdits]
+	}
 	if err == nil {
 		err = s.validate()
 	}
 	if err != nil {
-		return s, fmt.Errorf("revisa %s: %w", path, err)
+		return s, fmt.Errorf("check %s: %w", path, err)
 	}
 	return s, nil
 }
@@ -81,7 +88,7 @@ func saveSetting(name string, value any) error {
 	}
 	if err == nil {
 		if err := json.Unmarshal(data, &saved); err != nil {
-			return fmt.Errorf("revisa %s: %w", path, err)
+			return fmt.Errorf("check %s: %w", path, err)
 		}
 	}
 	if saved[name], err = json.Marshal(value); err != nil {

@@ -25,7 +25,7 @@ func applyTheme(name string) {
 	styleGood, styleBad = color("28", "78"), color("160", "203")
 	styleWarn = color("130", "214")
 	styleUser = lipgloss.NewStyle().Background(lipgloss.AdaptiveColor{Light: "254", Dark: "237"})
-	if name == "daltónico" {
+	if name == "colorblind" {
 		// Azul y naranja se distinguen sin depender del rojo y el verde.
 		styleGood, styleBad = color("#0050B0", "#56B4E9"), color("#A34700", "#E69F00")
 	}
@@ -115,7 +115,7 @@ func clipLines(text string, limit int) string {
 	if len(lines) <= limit+1 {
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines[:limit], "\n") + fmt.Sprintf("\n… +%d líneas (ctrl+o)", len(lines)-limit)
+	return strings.Join(lines[:limit], "\n") + fmt.Sprintf("\n… +%d lines (ctrl+o)", len(lines)-limit)
 }
 
 type diffLine struct {
@@ -233,7 +233,7 @@ func renderDiff(before, after string) string {
 		}
 	}
 	if len(out) == 0 {
-		return styleDim.Render("(cambia solo el salto de línea final)")
+		return styleDim.Render("(only the final newline changes)")
 	}
 	return strings.Join(out, "\n")
 }

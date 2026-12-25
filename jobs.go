@@ -92,7 +92,7 @@ func (l *jobList) find(id string) (*job, error) {
 			return j, nil
 		}
 	}
-	return nil, fmt.Errorf("no existe la tarea %q", id)
+	return nil, fmt.Errorf("there is no task %q", id)
 }
 
 func (l *jobList) running() int {
@@ -107,7 +107,7 @@ func (l *jobList) running() int {
 
 func (l *jobList) start(command string, cmd *exec.Cmd) (*job, error) {
 	if l.running() >= maxRunningJobs {
-		return nil, fmt.Errorf("ya hay %d tareas en segundo plano; detén alguna", maxRunningJobs)
+		return nil, fmt.Errorf("there are already %d background tasks; stop one first", maxRunningJobs)
 	}
 	j := &job{command: command, started: time.Now(), done: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = j, j
@@ -117,7 +117,7 @@ func (l *jobList) start(command string, cmd *exec.Cmd) (*job, error) {
 	j.pid = cmd.Process.Pid
 	l.mu.Lock()
 	l.next++
-	j.id = fmt.Sprintf("tarea_%d", l.next)
+	j.id = fmt.Sprintf("task_%d", l.next)
 	l.items = append(l.items, j)
 	notify := l.onExit
 	l.mu.Unlock()

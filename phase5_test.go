@@ -33,11 +33,11 @@ func TestBackgroundJobLifecycle(t *testing.T) {
 		}
 	}
 	bash("echo listo; exit 3")
-	got, err := runTool(t, a, nil, call("BashOutput", map[string]any{"id": "tarea_1", "wait": 10}))
+	got, err := runTool(t, a, nil, call("BashOutput", map[string]any{"id": "task_1", "wait": 10}))
 	if err != nil || !strings.Contains(got.text, "failed: exit status 3") || !strings.Contains(got.text, "listo") {
 		t.Fatalf("%q %v", got.text, err)
 	}
-	if got, _ = runTool(t, a, nil, call("BashOutput", map[string]any{"id": "tarea_1"})); strings.Contains(got.text, "listo") {
+	if got, _ = runTool(t, a, nil, call("BashOutput", map[string]any{"id": "task_1"})); strings.Contains(got.text, "listo") {
 		t.Fatal("repitió la salida ya leída")
 	}
 	if a.jobs.notices() != "" {
@@ -45,12 +45,12 @@ func TestBackgroundJobLifecycle(t *testing.T) {
 	}
 
 	bash("sleep 60 & sleep 60")
-	j, _ := a.jobs.find("tarea_2")
+	j, _ := a.jobs.find("task_2")
 	if a.jobs.running() != 1 {
 		t.Fatal("la tarea debería seguir")
 	}
 	started := time.Now()
-	if _, err := runTool(t, a, nil, call("KillShell", map[string]any{"id": "tarea_2"})); err != nil {
+	if _, err := runTool(t, a, nil, call("KillShell", map[string]any{"id": "task_2"})); err != nil {
 		t.Fatal(err)
 	}
 	if j.state() != "stopped" || time.Since(started) > 3*time.Second || syscall.Kill(-j.pid, 0) == nil {
@@ -58,9 +58,9 @@ func TestBackgroundJobLifecycle(t *testing.T) {
 	}
 
 	bash("true")
-	last, _ := a.jobs.find("tarea_3")
+	last, _ := a.jobs.find("task_3")
 	<-last.done
-	if first, second := a.jobs.notices(), a.jobs.notices(); !strings.Contains(first, "tarea_3") || second != "" {
+	if first, second := a.jobs.notices(), a.jobs.notices(); !strings.Contains(first, "task_3") || second != "" {
 		t.Fatalf("%q %q", first, second)
 	}
 }
@@ -136,14 +136,18 @@ func TestSettings(t *testing.T) {
 	}
 	config, _ := os.UserConfigDir()
 	path := write(t, config, "deepseek-cli/settings.json", `{"propia": [1], "effort": "low"}`)
-	if err := saveSetting("theme", "claro"); err != nil {
+	if err := saveSetting("theme", "light"); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := loadSettings(); err != nil || s.Theme != "claro" || s.Effort != "low" || s.Model != deepSeekModels[0] {
+	if s, err := loadSettings(); err != nil || s.Theme != "light" || s.Effort != "low" || s.Model != deepSeekModels[0] {
 		t.Fatalf("%+v %v", s, err)
 	}
 	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "propia") {
 		t.Fatalf("perdió una clave ajena: %s", data)
+	}
+	write(t, config, "deepseek-cli/settings.json", `{"theme":"oscuro","mode":"aceptar-ediciones","language":"español"}`)
+	if s, err := loadSettings(); err != nil || s.Theme != "dark" || s.Mode != "accept-edits" || s.Language != "español" {
+		t.Fatalf("ajustes de versiones anteriores: %+v %v", s, err)
 	}
 	for _, bad := range []string{`{"mode":"x"}`, `{"theme":"x"}`, `{`} {
 		write(t, config, "deepseek-cli/settings.json", bad)

@@ -37,7 +37,7 @@ func (s sessionStore) recordEdits(session *savedSession, planned []plannedEdit) 
 		return nil
 	}
 	if !validSessionID(session.ID) {
-		return errors.New("la conversación no se ha guardado; no se puede crear el punto de retorno")
+		return errors.New("the conversation is not saved; cannot create a restore point")
 	}
 	current := &session.Checkpoints[len(session.Checkpoints)-1]
 	for _, change := range planned {
@@ -51,7 +51,7 @@ func (s sessionStore) recordEdits(session *savedSession, planned []plannedEdit) 
 			backup.Before = contentHash(change.before)
 			dir := s.backupDir(session.ID)
 			if err := writePrivateFile(dir, filepath.Join(dir, backup.Before), []byte(change.before)); err != nil {
-				return fmt.Errorf("no se pudo guardar el punto de retorno: %w", err)
+				return fmt.Errorf("could not save the restore point: %w", err)
 			}
 		}
 		current.Files = append(current.Files, backup)
@@ -98,7 +98,7 @@ func (s sessionStore) restoreFiles(session *savedSession, index int) (rewindResu
 			err = s.restoreFile(session.ID, first)
 		}
 		if err != nil {
-			failures = errors.Join(failures, fmt.Errorf("no se pudo restaurar %q: %w", path, err))
+			failures = errors.Join(failures, fmt.Errorf("could not restore %q: %w", path, err))
 			continue
 		}
 		result.restored = append(result.restored, path)
@@ -117,7 +117,7 @@ func (s sessionStore) restoreFile(id string, backup fileBackup) error {
 		return err
 	}
 	if contentHash(string(data)) != backup.Before {
-		return errors.New("la copia guardada está dañada")
+		return errors.New("the saved copy is damaged")
 	}
 	staged, err := stageFile(backup.Path, string(data), backup.Mode)
 	if err != nil {
@@ -150,6 +150,14 @@ func (a *agent) attach(store sessionStore, session *savedSession, prompt string)
 	session.Checkpoints = append(session.Checkpoints, checkpoint{Messages: len(session.Messages), Prompt: prompt})
 	a.memory, a.totals = &session.Memory, &session.Usage
 	a.beforeEdit = func(planned []plannedEdit) error { return store.recordEdits(session, planned) }
+	a.afterHook = func(path, content string) {
+		files := session.Checkpoints[len(session.Checkpoints)-1].Files
+		for i := range files {
+			if files[i].Path == path {
+				files[i].After = contentHash(content)
+			}
+		}
+	}
 	a.checkpoint = func(history []message) error {
 		session.Messages, session.Pending = history, true
 		return store.save(session)

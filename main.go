@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 func readAPIKey() (string, error) {
 	if key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); key != "" {
@@ -28,7 +28,7 @@ func readAPIKey() (string, error) {
 	}
 	configDir, err := os.UserConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("no se encontró el directorio de configuración: %w", err)
+		return "", fmt.Errorf("could not find the configuration directory: %w", err)
 	}
 	dir := filepath.Join(configDir, "deepseek-cli")
 	path := filepath.Join(dir, "api-key")
@@ -38,26 +38,26 @@ func readAPIKey() (string, error) {
 			return key, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("no se pudo leer la clave guardada: %w", err)
+		return "", fmt.Errorf("could not read the saved key: %w", err)
 	}
 
 	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return "", errors.New("abre una terminal para escribir tu clave de DeepSeek, o define DEEPSEEK_API_KEY")
+		return "", errors.New("open a terminal to enter your DeepSeek key, or set DEEPSEEK_API_KEY")
 	}
 	defer terminal.Close()
-	fmt.Fprint(terminal, "Clave de la API de DeepSeek (no se mostrará): ")
+	fmt.Fprint(terminal, "DeepSeek API key (hidden while you type): ")
 	input, err := term.ReadPassword(int(terminal.Fd()))
 	fmt.Fprintln(terminal)
 	if err != nil {
-		return "", fmt.Errorf("no se pudo leer la clave: %w", err)
+		return "", fmt.Errorf("could not read the key: %w", err)
 	}
 	key := strings.TrimSpace(string(input))
 	if key == "" {
-		return "", errors.New("la clave está vacía")
+		return "", errors.New("the key is empty")
 	}
 	if err := writePrivateFile(dir, path, []byte(key+"\n")); err != nil {
-		return "", fmt.Errorf("no se pudo guardar la clave: %w", err)
+		return "", fmt.Errorf("could not save the key: %w", err)
 	}
 	return key, nil
 }
@@ -83,20 +83,24 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	model := flag.String("model", config.Model, "modelo de DeepSeek")
-	modeName := flag.String("mode", config.Mode, "permisos: "+strings.Join(modeNames[:], ", "))
-	sandbox := flag.Bool("sandbox", config.Sandbox, "ejecuta los comandos con Bubblewrap, sin red")
-	effort := flag.String("effort", config.Effort, "razonamiento: "+strings.Join(effortLevels, ", "))
+	hooks, err := loadHooks()
+	if err != nil {
+		return err
+	}
+	model := flag.String("model", config.Model, "DeepSeek model")
+	modeName := flag.String("mode", config.Mode, "permissions: "+strings.Join(modeNames[:], ", "))
+	sandbox := flag.Bool("sandbox", config.Sandbox, "run commands with Bubblewrap, without network access")
+	effort := flag.String("effort", config.Effort, "reasoning effort: "+strings.Join(effortLevels, ", "))
 	var resumeLast, chooseSession bool
-	flag.BoolVar(&resumeLast, "continue", false, "retoma la última conversación de este directorio")
-	flag.BoolVar(&resumeLast, "c", false, "igual que -continue")
-	flag.BoolVar(&chooseSession, "resume", false, "elige qué conversación retomar")
-	flag.BoolVar(&chooseSession, "r", false, "igual que -resume")
-	showVersion := flag.Bool("version", false, "muestra la versión")
-	flag.Bool("agent", false, "sin efecto: el agente ya es el modo predeterminado")
+	flag.BoolVar(&resumeLast, "continue", false, "resume the latest conversation in this directory")
+	flag.BoolVar(&resumeLast, "c", false, "same as -continue")
+	flag.BoolVar(&chooseSession, "resume", false, "choose a conversation to resume")
+	flag.BoolVar(&chooseSession, "r", false, "same as -resume")
+	showVersion := flag.Bool("version", false, "show the version")
+	flag.Bool("agent", false, "no effect: the agent is already the default")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Uso: deepseek [opciones] [consulta]")
-		fmt.Fprintln(flag.CommandLine.Output(), "Sin consulta abre la interfaz interactiva. También acepta texto por una tubería.")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: deepseek [options] [prompt]")
+		fmt.Fprintln(flag.CommandLine.Output(), "Without a prompt it opens the interactive interface. It also accepts piped text.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -109,10 +113,10 @@ func run() error {
 		return err
 	}
 	if !slices.Contains(effortLevels, *effort) {
-		return fmt.Errorf("nivel de razonamiento desconocido %q; usa %s", *effort, strings.Join(effortLevels, ", "))
+		return fmt.Errorf("unknown reasoning effort %q; use %s", *effort, strings.Join(effortLevels, ", "))
 	}
 	if resumeLast && chooseSession {
-		return errors.New("usa -continue o -resume, no los dos")
+		return errors.New("use -continue or -resume, not both")
 	}
 	stdinTTY := term.IsTerminal(int(os.Stdin.Fd()))
 	prompt := strings.Join(flag.Args(), " ")
@@ -125,13 +129,13 @@ func run() error {
 	}
 	interactive := stdinTTY && prompt == ""
 	if !interactive && prompt == "" {
-		return errors.New("escribe una consulta o pasa texto por la entrada estándar")
+		return errors.New("provide a prompt or pipe text into standard input")
 	}
 	if !interactive && chooseSession {
-		return errors.New("-resume abre un menú; con una consulta usa -continue")
+		return errors.New("-resume opens a menu; use -continue with a prompt")
 	}
 	if interactive && !term.IsTerminal(int(os.Stdout.Fd())) {
-		return errors.New("la interfaz necesita una terminal; indica una consulta para usar tuberías")
+		return errors.New("the interface needs a terminal; provide a prompt to use pipes")
 	}
 
 	key, err := readAPIKey()
@@ -148,6 +152,7 @@ func run() error {
 	}
 	assistant.perms.setMode(mode)
 	assistant.effort, assistant.language = *effort, config.Language
+	assistant.hooks = hooks
 	defer assistant.jobs.stopAll()
 	var last sessionEntry
 	if resumeLast {
@@ -204,7 +209,7 @@ func run() error {
 	_, err = program.Run()
 	ui.shutdown()
 	if err == nil && ui.session.ID != "" {
-		fmt.Println("Conversación guardada. Para retomarla: deepseek --continue")
+		fmt.Println("Conversation saved. To resume it: deepseek --continue")
 	}
 	return err
 }

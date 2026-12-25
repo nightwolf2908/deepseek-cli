@@ -1,15 +1,14 @@
 # DeepSeek CLI
 
-Agente de programación para la terminal, escrito en Go. Usa tu clave de la API de DeepSeek y trabaja en el directorio desde el que lo ejecutas: lee y edita archivos, ejecuta comandos con tu permiso y busca en la web.
+A coding agent for the terminal, written in Go. It uses your DeepSeek API key and works in the directory where you run it: it reads and edits files, runs commands with your permission and searches the web.
 
-Es un proyecto independiente, sin relación con DeepSeek.
+This is an independent project, not affiliated with DeepSeek.
 
-<img width="1366" height="768" alt="Captura desde 2026-12-24 21-37-10" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
+<img width="1366" height="768" alt="DeepSeek CLI running in a terminal" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
 
+## Installation
 
-## Instalación
-
-Necesitas Linux, Go 1.26 o posterior, [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) y una clave de DeepSeek. Son opcionales Bubblewrap (`bwrap`), para `-sandbox`, y poppler (`pdftotext`), para leer PDF.
+You need Linux, Go 1.26 or later, [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) and a DeepSeek API key. Optional: Bubblewrap (`bwrap`) for `-sandbox`, and poppler (`pdftotext`) to read PDFs.
 
 ```bash
 mkdir -p bin "$HOME/.local/bin"
@@ -17,103 +16,171 @@ go build -buildvcs=false -o bin/deepseek .
 install -m 755 bin/deepseek "$HOME/.local/bin/deepseek"
 ```
 
-Si `deepseek` no aparece en tu terminal, añade `~/.local/bin` al `PATH`.
+If your terminal cannot find `deepseek`, add `~/.local/bin` to your `PATH`.
 
-La primera vez, el programa te pide la clave sin mostrarla y la guarda con permisos `0600` en `~/.config/deepseek-cli/api-key`. También puedes definir `DEEPSEEK_API_KEY`.
+The first time, the program asks for your key without showing it and saves it with `0600` permissions in `~/.config/deepseek-cli/api-key`. You can also set `DEEPSEEK_API_KEY`.
 
-## Uso
+## Usage
 
 ```bash
 deepseek
 deepseek --continue
 deepseek -mode plan
-deepseek -model deepseek-v4-pro "Explica este error"
-cat build.log | deepseek "Resume los errores"
+deepseek -model deepseek-v4-pro "Explain this error"
+cat build.log | deepseek "Summarize the errors"
 ```
 
-Con una consulta o una tubería, la respuesta va a la salida estándar y la actividad de las herramientas a la salida de errores. Si no hay una terminal donde pedir permiso, las acciones que lo necesitan se rechazan.
+With a prompt or a pipe, the answer goes to standard output and tool activity goes to standard error. If there is no terminal to ask for permission, actions that need it are rejected.
 
-| Opción | Acción |
+| Option | What it does |
 | --- | --- |
-| `-model` | Modelo: `deepseek-flash` (predeterminado) o `deepseek-v4-pro`. |
-| `-continue`, `-c` | Retoma la última conversación del directorio. También con una consulta. |
-| `-resume`, `-r` | Abre el menú de conversaciones guardadas. |
-| `-effort` | Razonamiento: `off`, `low`, `high` (predeterminado) o `max`. Más razonamiento tarda y cuesta más. |
-| `-mode` | Permisos al empezar: `normal`, `aceptar-ediciones`, `plan` o `auto`. |
-| `-sandbox` | Ejecuta los comandos con Bubblewrap: sin red y con escritura solo en el proyecto. |
+| `-model` | Model: `deepseek-flash` (default) or `deepseek-v4-pro`. |
+| `-continue`, `-c` | Resume the latest conversation in this directory. Also works with a prompt. |
+| `-resume`, `-r` | Open the menu of saved conversations. |
+| `-effort` | Reasoning: `off`, `low`, `high` (default) or `max`. More reasoning is slower and costs more. |
+| `-mode` | Starting permissions: `normal`, `accept-edits`, `plan` or `auto`. |
+| `-sandbox` | Run commands with Bubblewrap: no network, and only the project is writable. |
 
-La interfaz ocupa toda la terminal, con el cuadro de texto fijo abajo, y al salir restaura lo que tenías antes.
+The interface fills the terminal, with the text box fixed at the bottom, and restores your previous screen when you quit.
 
-## Permisos
+## Permissions
 
-Los comandos se ejecutan **en tu sistema real**, con red y con acceso a tus archivos. Antes de cada acción ves el comando o el diff completo y decides. Cambia de modo con **Shift+Tab**:
+Commands run **on your real system**, with network access and access to your files. Before each action you see the command or the full diff and decide. Change mode with **Shift+Tab**:
 
-| Modo | Ediciones | Comandos |
+| Mode | Edits | Commands |
 | --- | --- | --- |
-| Normal | Pregunta | Pregunta |
-| Aceptar ediciones | Automáticas | Pregunta |
-| Plan | Bloqueadas hasta que apruebes el plan | Solo consultas |
-| Automático | Automáticas | **Automáticos** |
+| Normal | Asks | Asks |
+| Accept edits | Automatic | Asks |
+| Plan | Blocked until you approve the plan | Read-only queries |
+| Auto | Automatic | **Automatic** |
 
-- Las consultas sencillas dentro del proyecto, como `ls`, `cat archivo` o `git status`, no preguntan.
-- Editar rutas fuera del proyecto o sensibles (`.env`, `.git`, `.ssh`…) siempre pregunta, también en modo automático. Leerlas también pregunta, salvo que elijas no volver a preguntar. Estas protecciones no limitan lo que hace un comando que ya autorizaste.
-- «No volver a preguntar» guarda el permiso para ese proyecto en `~/.config/deepseek-cli/permissions.json`. Usa `/permissions` para retirarlo.
+- Simple queries inside the project, such as `ls`, `cat file` or `git status`, do not ask.
+- Editing sensitive paths (`.env`, `.git`, `.ssh`…) or paths outside the project always asks, even in auto mode. Reading them asks too, unless you choose not to be asked again. These protections do not limit what a command you approved can do.
+- "Don't ask again" saves the permission for that project in `~/.config/deepseek-cli/permissions.json`. Use `/permissions` to remove it.
 
-Los mensajes, los archivos leídos y los resultados de los comandos se envían a la API de DeepSeek. Buscar en la web y leer páginas pasa por los servidores de DeepSeek y puede generar un cargo por consulta. [Documentación de Search & Fetch](https://api-docs.deepseek.com/guides/search/)
+Messages, files that are read and command results are sent to the DeepSeek API. Web searches and page reads go through DeepSeek's servers and may be charged per request. [Search & Fetch documentation](https://api-docs.deepseek.com/guides/search/)
 
-## Atajos
+## Shortcuts
 
-| Tecla | Acción |
+| Key | What it does |
 | --- | --- |
-| `Enter` | Envía. Si está trabajando, el mensaje queda en espera. |
-| `Ctrl+J`, `Alt+Enter` o `\` y `Enter` | Nueva línea. |
-| `Esc` | Interrumpe el turno. Dos veces en reposo borra el texto o, si está vacío, abre `/rewind`. |
-| `↑ / ↓` | Recorre los mensajes anteriores. |
-| `@archivo` | Menciona un archivo del proyecto. |
-| `!comando` | Ejecuta un comando tú mismo. El agente ve el resultado en el siguiente mensaje. |
-| `Ctrl+O` | Muestra u oculta la salida completa de las herramientas y el razonamiento. |
-| `Ctrl+V` | Pega una imagen con `deepseek-flash`. Usa `wl-paste` o `xclip`. |
-| Rueda, `PgUp / PgDn` | Recorre la conversación. `Ctrl+Fin` vuelve al final. |
-| Arrastrar con el ratón | Selecciona y copia texto. Usa `wl-copy` o `xclip`. |
-| `Ctrl+C` dos veces | Sale. |
+| `Enter` | Send. While it is working, the message is queued. |
+| `Ctrl+J`, `Alt+Enter`, or `\` and `Enter` | New line. |
+| `Esc` | Interrupt the turn. Twice while idle clears the text or, if it is empty, opens `/rewind`. |
+| `↑ / ↓` | Browse previous messages. |
+| `@file` | Mention a project file. |
+| `!command` | Run a command yourself. The agent sees the result with your next message. |
+| `Ctrl+O` | Show or hide full tool output and reasoning. |
+| `Ctrl+V` | Paste an image with `deepseek-flash`. Uses `wl-paste` or `xclip`. |
+| Wheel, `PgUp / PgDn` | Scroll the conversation. `Ctrl+End` goes to the end. |
+| Drag with the mouse | Select and copy text. Uses `wl-copy` or `xclip`. |
+| `Ctrl+C` twice | Quit. |
 
-## Comandos
+## Commands
 
-| Comando | Acción |
+| Command | What it does |
 | --- | --- |
-| `/help` | Muestra los comandos y atajos. |
-| `/model` | Cambia el modelo. |
-| `/effort` | Ajusta el razonamiento. |
-| `/rewind` | Vuelve a un mensaje anterior y restaura la conversación, los archivos o ambos. |
-| `/compact [qué conservar]` | Resume la conversación para liberar contexto. |
-| `/context` | Muestra cuánto contexto se usa y en qué. |
-| `/cost` | Muestra los tokens y el costo estimado. |
-| `/init` | Analiza el proyecto y crea `DEEPSEEK.md`. |
-| `/config` | Ajusta modelo, razonamiento, modo, tema, idioma y aislamiento. |
-| `/permissions` | Muestra y retira los permisos guardados del proyecto. |
-| `/tasks` | Muestra la salida de las tareas en segundo plano y las detiene. |
-| `/new` | Empieza una conversación nueva. |
-| `/sessions` | Retoma o elimina conversaciones de todos los directorios. |
-| `/continue` | Sigue con un turno sin terminar. |
-| `/exit` | Cierra el programa. |
+| `/help` | Show commands and shortcuts. |
+| `/model` | Change the model. |
+| `/effort` | Set the reasoning effort. |
+| `/config` | Set the model, reasoning, mode, theme, language and sandbox. |
+| `/permissions` | Show and remove this project's saved permissions. |
+| `/tasks` | Show the output of background tasks and stop them. |
+| `/skills` | List custom commands and skills. |
+| `/hooks` | List the active hooks. |
+| `/new` | Start a new conversation. |
+| `/sessions` | Resume or delete conversations from any directory. |
+| `/rewind` | Go back to an earlier message and restore the conversation, the files or both. |
+| `/compact [what to keep]` | Summarize the conversation to free context. |
+| `/context` | Show how much context is in use and by what. |
+| `/cost` | Show tokens and estimated cost. |
+| `/init` | Analyze the project and create `DEEPSEEK.md`. |
+| `/continue` | Continue an unfinished turn. |
+| `/exit` | Quit. |
 
-Las conversaciones se guardan en `~/.config/deepseek-cli/sessions/`.
+Conversations are saved in `~/.config/deepseek-cli/sessions/`.
 
-### Volver atrás
+### Going back
 
-`/rewind` restaura los archivos que cambió el agente con sus herramientas de edición. **No deshace lo que hicieron los comandos** (`rm`, `git`, instaladores…) y no toca un archivo que cambió después por otra vía. Los originales se guardan junto a la conversación y se borran con ella. No sustituye a Git.
+`/rewind` restores the files the agent changed with its editing tools. **It does not undo what commands did** (`rm`, `git`, installers…), and it leaves alone files that changed later in some other way. The originals are stored with the conversation and deleted with it. It does not replace Git.
 
-### Costo
+### Cost
 
-`/cost` es una estimación con los precios publicados en diciembre de 2026, incluida la tarifa doble en hora punta. La cifra oficial está en tu cuenta de DeepSeek.
+`/cost` is an estimate based on the prices published in December 2026, including the double rate at peak hours. The official figure is in your DeepSeek account.
 
-## Tareas en segundo plano
+## Custom commands
 
-El agente puede dejar en marcha servidores y procesos largos mientras sigue trabajando. Interrumpir un turno no los detiene; usa `/tasks`. Todos se detienen al cerrar el programa.
+A custom command is a prompt you use often, saved as a Markdown file. The file name is the command: `review.md` becomes `/review`.
 
-## Configuración
+| Location | Available in |
+| --- | --- |
+| `~/.config/deepseek-cli/commands/` | All your projects |
+| `.deepseek/commands/` | That project |
 
-`/config` guarda tus preferencias en `~/.config/deepseek-cli/settings.json`. Las opciones de la línea de comandos tienen prioridad.
+```markdown
+---
+description: Explain a file
+---
+Explain $1 to someone new to the project. $ARGUMENTS
+```
+
+`$ARGUMENTS` is everything typed after the command, and `$1` to `$9` are its words. This repository includes [`/review`](.deepseek/commands/review.md).
+
+## Skills
+
+A skill holds the steps for one kind of task. The agent only sees its name and description, and loads the rest when the task matches. You can also call it as `/name`.
+
+Create `skills/<name>/SKILL.md` in either of the locations above. The description decides when it is used, so make it specific:
+
+```markdown
+---
+name: release
+description: Steps to publish a new version of this project
+---
+1. Update the version.
+2. Run the tests.
+```
+
+This repository includes [`release`](.deepseek/skills/release/SKILL.md). Personal commands and skills take priority over project ones with the same name.
+
+## Hooks
+
+A hook is a command that always runs at a given moment. Add hooks to `~/.config/deepseek-cli/settings.json` and restart the program. Projects cannot add hooks. [examples/settings.json](examples/settings.json) formats Go files after each edit:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {"matcher": "Edit|Write|ApplyPatch", "files": "*.go", "command": "gofmt -w \"$DEEPSEEK_FILE\""}
+    ]
+  }
+}
+```
+
+| Event | When it runs | Exit code 2 |
+| --- | --- | --- |
+| `PreToolUse` | Before a tool, and before asking for permission | Blocks the action |
+| `PostToolUse` | After a tool succeeds | Sends its output to the agent |
+| `Stop` | When the agent finishes a turn | No effect |
+
+- `matcher` is a regular expression for the tool name: `Bash`, `Edit`, `Write`, `ApplyPatch`, `Read`, `WebFetch`… `files` filters by file name, and `timeout` is in seconds (60 by default).
+- The command receives `DEEPSEEK_EVENT`, `DEEPSEEK_TOOL`, `DEEPSEEK_FILE` and `DEEPSEEK_COMMAND`, plus JSON with the details on standard input.
+- Any other failure, including a timeout, shows a warning and does **not** block the action.
+- Hooks run on your real system, even with `-sandbox`.
+
+To keep the agent from running `git push`, for example, use this command in a `PreToolUse` hook for `Bash`. It is a reminder for the agent, not a security barrier:
+
+```bash
+case "$DEEPSEEK_COMMAND" in *"git push"*) echo "I push myself."; exit 2;; esac
+```
+
+## Background tasks
+
+The agent can leave servers and long processes running while it keeps working. Interrupting a turn does not stop them; use `/tasks`. They all stop when you quit.
+
+## Settings
+
+`/config` saves your preferences in `~/.config/deepseek-cli/settings.json`. Command-line options take priority.
 
 ```json
 {
@@ -121,25 +188,25 @@ El agente puede dejar en marcha servidores y procesos largos mientras sigue trab
   "effort": "high",
   "mode": "normal",
   "theme": "auto",
-  "language": "español",
+  "language": "auto",
   "sandbox": false
 }
 ```
 
-Temas: `auto`, `oscuro`, `claro` y `daltónico`. Los proyectos no pueden cambiar esta configuración.
+Themes: `auto`, `dark`, `light` and `colorblind`. With `"language": "auto"` the agent answers in the language you write in. Projects cannot change these settings.
 
-## Memoria del proyecto
+## Project memory
 
-El agente lee estas instrucciones al trabajar, de lo general a lo específico:
+The agent reads these instructions, from general to specific:
 
-1. `~/.config/deepseek-cli/DEEPSEEK.md`, para todos tus proyectos.
-2. `AGENTS.md` y `DEEPSEEK.md`, desde la raíz del repositorio hasta el directorio actual.
+1. `~/.config/deepseek-cli/DEEPSEEK.md`, for all your projects.
+2. `AGENTS.md` and `DEEPSEEK.md`, from the repository root down to the current directory.
 
-## Desarrollo
+## Development
 
 ```bash
 go vet ./...
 go test -race ./...
 ```
 
-Los binarios no se guardan en el repositorio; publícalos en GitHub Releases.
+Binaries are not kept in the repository; publish them on GitHub Releases.

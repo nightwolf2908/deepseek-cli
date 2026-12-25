@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|ApplyPatch",
+        "files": "*.go",
+        "command": "gofmt -w \"$DEEPSEEK_FILE\""
+      }
+    ]
+  }
+}

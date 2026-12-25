@@ -64,7 +64,7 @@ func (m *agentMemory) compact(ctx context.Context, client *http.Client, endpoint
 	if split <= m.Through {
 		return nil
 	}
-	fmt.Fprintln(progress, "Resumiendo el trabajo anterior")
+	fmt.Fprintln(progress, "Summarizing earlier work")
 	summary, through := m.Summary, m.Through
 	for through < split {
 		var batch strings.Builder
@@ -79,7 +79,7 @@ func (m *agentMemory) compact(ctx context.Context, client *http.Client, endpoint
 		}
 		next, err := summarizeHistory(ctx, client, endpoint, key, model, summary, batch.String(), progress, options)
 		if err != nil {
-			return fmt.Errorf("no se pudo resumir la conversación: %w", err)
+			return fmt.Errorf("could not summarize the conversation: %w", err)
 		}
 		summary, through = next, end
 	}
@@ -128,7 +128,7 @@ func summarizeHistory(ctx context.Context, client *http.Client, endpoint, key, m
 		options.record(reply.Usage)
 	}
 	if len(reply.Choices) == 0 || strings.TrimSpace(reply.Choices[0].Message.Content) == "" {
-		return "", errors.New("DeepSeek devolvió un resumen vacío")
+		return "", errors.New("DeepSeek returned an empty summary")
 	}
 	return reply.Choices[0].Message.Content, nil
 }
@@ -140,7 +140,7 @@ func requestAgent(ctx context.Context, client *http.Client, endpoint, key string
 			return res, err
 		}
 		delay := time.Second << attempt
-		fmt.Fprintf(progress, "DeepSeek no responde; reintento en %s\n", delay)
+		fmt.Fprintf(progress, "DeepSeek is not responding; retrying in %s\n", delay)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

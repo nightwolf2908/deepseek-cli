@@ -78,7 +78,7 @@ func TestCostUsesCacheAndPeakPrices(t *testing.T) {
 	if totals.add("otro", usage, time.Now()); !totals.Unpriced {
 		t.Error("falta avisar del modelo sin precio")
 	}
-	if thousands(1234567) != "1.234.567" || thousands(123) != "123" {
+	if thousands(1234567) != "1,234,567" || thousands(123) != "123" {
 		t.Error(thousands(1234567))
 	}
 }

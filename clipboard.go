@@ -42,15 +42,15 @@ func clipboardImage(ctx context.Context) (string, error) {
 		read = []string{"-selection", "clipboard", "-out", "-target"}
 		list = append(append([]string(nil), read...), "TARGETS")
 	default:
-		return "", errors.New("para pegar imágenes hace falta un portapapeles de Wayland o X11")
+		return "", errors.New("pasting images needs a Wayland or X11 clipboard")
 	}
 	path, err := exec.LookPath(tool)
 	if err != nil {
-		return "", fmt.Errorf("instala %s para pegar imágenes del portapapeles", tool)
+		return "", fmt.Errorf("install %s to paste images from the clipboard", tool)
 	}
 	types, err := clipboardOutput(ctx, path, list, 64<<10)
 	if err != nil {
-		return "", fmt.Errorf("no se pudo leer el portapapeles: %w", err)
+		return "", fmt.Errorf("could not read the clipboard: %w", err)
 	}
 	for _, mime := range clipboardImageTypes {
 		for _, offered := range strings.Fields(string(types)) {
@@ -59,7 +59,7 @@ func clipboardImage(ctx context.Context) (string, error) {
 			}
 			data, err := clipboardOutput(ctx, path, append(read, mime), maxClipboardImage)
 			if err != nil {
-				return "", fmt.Errorf("no se pudo leer la imagen: %w", err)
+				return "", fmt.Errorf("could not read the image: %w", err)
 			}
 			actual := http.DetectContentType(data)
 			for _, supported := range clipboardImageTypes {
@@ -67,10 +67,10 @@ func clipboardImage(ctx context.Context) (string, error) {
 					return "data:" + actual + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 				}
 			}
-			return "", errors.New("la imagen no es PNG, JPEG, WebP ni GIF")
+			return "", errors.New("the image is not PNG, JPEG, WebP or GIF")
 		}
 	}
-	return "", errors.New("no hay ninguna imagen en el portapapeles")
+	return "", errors.New("there is no image in the clipboard")
 }
 
 func clipboardOutput(ctx context.Context, path string, args []string, limit int64) ([]byte, error) {
@@ -89,7 +89,7 @@ func clipboardOutput(ctx context.Context, path string, args []string, limit int6
 		if err != nil {
 			return nil, err
 		}
-		return nil, errors.New("el contenido del portapapeles es demasiado grande")
+		return nil, errors.New("the clipboard content is too large")
 	}
 	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {

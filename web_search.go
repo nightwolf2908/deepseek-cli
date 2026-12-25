@@ -91,7 +91,7 @@ func fetchPage(ctx context.Context, client *http.Client, key, address string) (s
 	defer cancel()
 	response, err := requestCompletion(ctx, client, toolsEndpoint("fetch"), key, map[string]any{"url": address})
 	if err != nil {
-		return "", fmt.Errorf("no se pudo leer la página: %w", err)
+		return "", fmt.Errorf("could not read the page: %w", err)
 	}
 	defer response.Body.Close()
 	var page struct {
@@ -99,10 +99,10 @@ func fetchPage(ctx context.Context, client *http.Client, key, address string) (s
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(&page); err != nil {
-		return "", fmt.Errorf("no se pudo leer la página: %w", err)
+		return "", fmt.Errorf("could not read the page: %w", err)
 	}
 	if strings.TrimSpace(page.Content) == "" {
-		return "", errors.New("la página no tiene texto legible")
+		return "", errors.New("the page has no readable text")
 	}
 	return fmt.Sprintf("URL: %s\nTitle: %s\n\n%s", address, page.Title, excerpt(page.Content, 2*maxToolText)), nil
 }
@@ -111,7 +111,7 @@ func fetchPage(ctx context.Context, client *http.Client, key, address string) (s
 func webAddress(address string) (string, error) {
 	link, err := url.Parse(address)
 	if err != nil || link.Scheme != "https" && link.Scheme != "http" || link.Hostname() == "" || link.User != nil || len(address) > 8192 {
-		return "", errors.New("indica una dirección http o https sin credenciales")
+		return "", errors.New("provide an http or https address without credentials")
 	}
 	return strings.ToLower(link.Hostname()), nil
 }

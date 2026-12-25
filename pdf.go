@@ -8,7 +8,7 @@ import (
 
 func plainTextPDF(text string) (string, error) {
 	if len(text) > 64<<10 || strings.TrimSpace(text) == "" {
-		return "", errors.New("el PDF necesita texto de hasta 64 KiB")
+		return "", errors.New("the PDF needs text of up to 64 KiB")
 	}
 	var lines []string
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -20,7 +20,7 @@ func plainTextPDF(text string) (string, error) {
 				r = ' '
 			}
 			if !(r >= 32 && r <= 126 || r >= 160 && r <= 255) {
-				return "", fmt.Errorf("el carácter %q no se admite en los PDF de texto sencillo", r)
+				return "", fmt.Errorf("character %q is not supported in plain-text PDFs", r)
 			}
 			if column == 55 {
 				lines = append(lines, encoded.String())

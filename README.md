@@ -6,7 +6,6 @@ Es un proyecto independiente, sin relación con DeepSeek.
 
 <img width="1366" height="768" alt="Captura desde 2026-12-24 21-37-10" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
 
-*La captura corresponde a la versión anterior de la interfaz.*
 
 ## Instalación
 

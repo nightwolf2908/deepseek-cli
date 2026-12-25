@@ -8,6 +8,14 @@ This is an independent project, not affiliated with DeepSeek.
 
 ## Installation
 
+On Linux (x86-64 or ARM64), install [ripgrep](https://github.com/BurntSushi/ripgrep) and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nightwolf2908/deepseek-cli/master/install.sh | sh
+```
+
+### Build from source
+
 You need Linux, Go 1.26 or later, [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) and a DeepSeek API key. Optional: Bubblewrap (`bwrap`) for `-sandbox`, and poppler (`pdftotext`) to read PDFs.
 
 ```bash

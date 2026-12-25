@@ -103,12 +103,16 @@ func (a *agent) contextReport(history []message, exact int) string {
 	for _, entry := range history[min(a.memory.Through, len(history)):] {
 		conversation += contextSize(entry)
 	}
+	tools := 0
+	for _, tool := range a.toolList() {
+		tools += len(tool)
+	}
 	parts := []struct {
 		name string
 		size int
 	}{
 		{"Instructions", tokens(len(a.instructions()) - memory)},
-		{"Tools", tokens(len(agentTools))},
+		{"Tools", tokens(tools)},
 		{"Memory", tokens(memory)},
 		{"Earlier summary", tokens(len(a.memory.Summary))},
 		{"Conversation", tokens(conversation)},

@@ -44,6 +44,8 @@ const (
 	actionCommand
 	actionWeb
 	actionPlan
+	actionAgent // sus propias acciones piden permiso por separado
+	actionMCP
 )
 
 // action describe lo que una herramienta va a hacer, antes de hacerlo.
@@ -56,6 +58,7 @@ type action struct {
 	rule     string // regla que se guarda con "no volver a preguntar"
 	ruleText string
 	files    []string // archivos que edita, con ruta absoluta
+	id       string   // llamada que inició un subagente
 }
 
 type decision int
@@ -178,7 +181,7 @@ func (p *permissions) check(a action) verdict {
 	defer p.mu.Unlock()
 	remembered := a.rule != "" && slices.Contains(p.rules, a.rule)
 	switch a.kind {
-	case actionInternal:
+	case actionInternal, actionAgent:
 		return verdictAllow
 	case actionPlan:
 		return verdictAsk
@@ -198,6 +201,14 @@ func (p *permissions) check(a action) verdict {
 			return verdictAllow
 		}
 		if p.mode == modePlan {
+			return verdictDeny
+		}
+		if p.mode == modeAuto || remembered {
+			return verdictAllow
+		}
+	case actionMCP:
+		// Que solo consulta lo dice el servidor: no basta para no preguntar.
+		if p.mode == modePlan && !a.readOnly {
 			return verdictDeny
 		}
 		if p.mode == modeAuto || remembered {

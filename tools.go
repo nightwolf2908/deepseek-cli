@@ -39,11 +39,58 @@ var agentTools = json.RawMessage(`[
 {"type":"function","function":{"name":"KillShell","description":"Stop a background command.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},
 {"type":"function","function":{"name":"TodoWrite","description":"Replace the visible task list. Use it for work with three or more steps, keep one item in_progress, and mark items completed as soon as they are done.","parameters":{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["content","status"]}}},"required":["todos"]}}},
 {"type":"function","function":{"name":"Skill","description":"Load the full instructions of a skill listed in the system message.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}},
+{"type":"function","function":{"name":"Agent","description":"Start a subagent with its own context for a self-contained task. It returns only a final report, which the user does not see. Several Agent calls in one message run in parallel; do not give two of them the same files to edit.","parameters":{"type":"object","properties":{"description":{"type":"string","description":"The task in 3 to 6 words, in the user's language"},"prompt":{"type":"string","description":"The complete task. The subagent does not see this conversation: include the context, paths and what to report."},"subagent_type":{"type":"string","description":"A type listed in the system message. Defaults to general."}},"required":["description","prompt"]}}},
 {"type":"function","function":{"name":"WebSearch","description":"Search the public web. Query of 1 to 128 characters. Never include private project data or credentials. Cite the URLs you use.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
 {"type":"function","function":{"name":"WebFetch","description":"Read a public web page as Markdown. It cannot reach localhost or private networks; use Bash with curl for those. Never put private data in the URL.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
 {"type":"function","function":{"name":"CreatePDF","description":"Create a new PDF from plain text.","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"text":{"type":"string"}},"required":["file_path","text"]}}},
 {"type":"function","function":{"name":"ExitPlanMode","description":"Only in plan mode: present the finished plan, in Markdown, for the user's approval.","parameters":{"type":"object","properties":{"plan":{"type":"string"}},"required":["plan"]}}}
 ]`)
+
+// builtinTools separa las definiciones para poder ofrecer solo algunas.
+var builtinTools = func() (tools []namedTool) {
+	var all []json.RawMessage
+	if err := json.Unmarshal(agentTools, &all); err != nil {
+		panic(err)
+	}
+	for _, raw := range all {
+		var tool struct {
+			Function struct{ Name string }
+		}
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			panic(err)
+		}
+		tools = append(tools, namedTool{tool.Function.Name, raw})
+	}
+	return tools
+}()
+
+type namedTool struct {
+	name string
+	raw  json.RawMessage
+}
+
+// toolList reúne las herramientas que puede usar el agente. El orden es fijo
+// para aprovechar la caché de DeepSeek.
+func (a *agent) toolList() []json.RawMessage {
+	var tools []json.RawMessage
+	for _, tool := range builtinTools {
+		if a.allows(tool.name) {
+			tools = append(tools, tool.raw)
+		}
+	}
+	for _, tool := range a.mcp.tools() {
+		if !a.allows(tool.name) {
+			continue
+		}
+		raw, err := json.Marshal(map[string]any{"type": "function", "function": map[string]any{
+			"name": tool.name, "description": tool.description, "parameters": tool.schema,
+		}})
+		if err == nil {
+			tools = append(tools, raw)
+		}
+	}
+	return tools
+}
 
 type todoItem struct {
 	Content string `json:"content"`
@@ -88,9 +135,18 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		Query      string     `json:"query"`
 		Text       string     `json:"text"`
 		Plan       string     `json:"plan"`
+		Summary    string     `json:"description"`
+		Prompt     string     `json:"prompt"`
+		Kind       string     `json:"subagent_type"`
 	}
 	name := call.Function.Name
 	var none preparedTool
+	if !a.allows(name) {
+		return none, fmt.Errorf("the tool %s is not available to this subagent", name)
+	}
+	if strings.HasPrefix(name, "mcp__") {
+		return a.prepareMCP(call)
+	}
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
 		return none, fmt.Errorf("invalid arguments for %s: %w", name, err)
 	}
@@ -254,6 +310,9 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 			return toolResult{text: text, summary: strings.TrimPrefix(text, "Status: ")}, nil
 		}}, nil
 
+	case "Agent":
+		return a.prepareAgent(client, key, call, args.Summary, args.Prompt, args.Kind)
+
 	case "TodoWrite":
 		for _, todo := range args.Todos {
 			if !slices.Contains([]string{"pending", "in_progress", "completed"}, todo.Status) {
@@ -280,8 +339,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			text, err := searchWeb(ctx, client, key, args.Query)
 			if err == nil && strings.Contains(text, "\nURL: ") {
-				a.totals.Searches++
-				a.totals.USD += searchPrice
+				a.charge(func(t *usageTotals) { t.Searches, t.USD = t.Searches+1, t.USD+searchPrice })
 			}
 			return toolResult{text: text, summary: fmt.Sprintf("%d results", strings.Count(text, "\nURL: "))}, err
 		}}, nil
@@ -295,8 +353,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			text, err := fetchPage(ctx, client, key, args.URL)
 			if err == nil {
-				a.totals.Searches++
-				a.totals.USD += searchPrice
+				a.charge(func(t *usageTotals) { t.Searches, t.USD = t.Searches+1, t.USD+searchPrice })
 			}
 			return toolResult{text: text, summary: fmt.Sprintf("Read %d lines", strings.Count(text, "\n")+1)}, err
 		}}, nil

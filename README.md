@@ -18,7 +18,14 @@ install -m 755 bin/deepseek "$HOME/.local/bin/deepseek"
 
 If your terminal cannot find `deepseek`, add `~/.local/bin` to your `PATH`.
 
-The first time, the program asks for your key without showing it and saves it with `0600` permissions in `~/.config/deepseek-cli/api-key`. You can also set `DEEPSEEK_API_KEY`.
+### First run
+
+Run `deepseek`. It guides you through choosing colors and connecting your account:
+
+1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys). The program can open the page for you.
+2. Paste it. It is checked with DeepSeek, without using tokens, and you are told if the account has no balance.
+
+The key is saved with `0600` permissions in `~/.config/deepseek-cli/api-key`. Use `/login` to change it. You can also set `DEEPSEEK_API_KEY`, which has priority.
 
 ## Usage
 
@@ -88,6 +95,8 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/tasks` | Show the output of background tasks and stop them. |
 | `/skills` | List custom commands and skills. |
 | `/hooks` | List the active hooks. |
+| `/agents` | List the available subagents. |
+| `/mcp` | Show MCP servers and their tools, and reconnect them. |
 | `/new` | Start a new conversation. |
 | `/sessions` | Resume or delete conversations from any directory. |
 | `/rewind` | Go back to an earlier message and restore the conversation, the files or both. |
@@ -96,6 +105,7 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/cost` | Show tokens and estimated cost. |
 | `/init` | Analyze the project and create `DEEPSEEK.md`. |
 | `/continue` | Continue an unfinished turn. |
+| `/login` | Change your API key. |
 | `/exit` | Quit. |
 
 Conversations are saved in `~/.config/deepseek-cli/sessions/`.
@@ -173,6 +183,52 @@ To keep the agent from running `git push`, for example, use this command in a `P
 ```bash
 case "$DEEPSEEK_COMMAND" in *"git push"*) echo "I push myself."; exit 2;; esac
 ```
+
+## Subagents
+
+For broad research or separate pieces of work, the agent can start subagents. Each one has its own context and returns only a report, so your conversation stays short. Up to four run at the same time. They use tokens too, which `/cost` includes.
+
+You can ask for them: "use two subagents to compare these modules". They follow your permission mode and ask you before doing anything that needs approval.
+
+| Type | What it does |
+| --- | --- |
+| `explore` | Read-only research with `deepseek-flash`. |
+| `general` | Any task, including edits and commands. |
+
+Add your own in `agents/<name>.md`, in the same locations as custom commands. `tools` and `model` are optional:
+
+```markdown
+---
+description: Reviews changes and looks for security problems
+tools: Read, Glob, Grep, Bash
+model: deepseek-v4-pro
+---
+You review code. Report only problems you can explain with a concrete example.
+```
+
+## MCP servers
+
+[MCP](https://modelcontextprotocol.io) connects the agent to external tools, such as GitHub, databases or a browser. Add servers from your terminal:
+
+```bash
+# A program on your computer
+deepseek mcp add playwright -- npx -y @playwright/mcp@latest
+
+# With a variable, taken from your environment
+deepseek mcp add my-server -e 'TOKEN=${MY_TOKEN}' -- my-mcp-server
+
+# A remote server
+deepseek mcp add github https://api.githubcopilot.com/mcp/ --header 'Authorization: Bearer ${GITHUB_TOKEN}'
+
+deepseek mcp list
+deepseek mcp remove playwright
+```
+
+- **Add only servers you trust.** They run on your real system, even with `-sandbox`, and their results are sent to DeepSeek.
+- Each tool asks for permission, except in auto mode or after "Don't ask again". Plan mode only allows tools that the server declares as read-only, and still asks.
+- Servers are saved under `mcpServers` in `~/.config/deepseek-cli/settings.json`, in the format other MCP clients use. Projects cannot add servers.
+- Write `${NAME}` to read a secret from your environment instead of saving it in the file.
+- Remote servers use streamable HTTP. Signing in through the browser (OAuth) is not supported yet: use a token in a header.
 
 ## Background tasks
 

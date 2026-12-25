@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,7 +18,8 @@ const maxAgentSteps = 200
 var errRejected = errors.New("action rejected by the user")
 
 // frontend recibe lo que hace el agente. Lo implementan la interfaz
-// interactiva y la salida de texto para una sola consulta.
+// interactiva y la salida de texto para una sola consulta. Los subagentes
+// llaman a toolStart, toolEnd, notice y agentProgress a la vez.
 type frontend interface {
 	text(delta string)
 	reasoning(delta string)
@@ -27,6 +30,7 @@ type frontend interface {
 	usage(tokenUsage)
 	status(string)
 	notice(string)
+	agentProgress(id, text string)
 	ask(context.Context, action) decision
 }
 
@@ -46,6 +50,14 @@ type agent struct {
 	totals     *usageTotals
 	beforeEdit func([]plannedEdit) error // guarda los originales para /rewind
 	checkpoint func([]message) error
+
+	mcp    *mcpHub
+	kind   *agentKind  // nil en el agente principal
+	url    string      // dirección de la API del turno en curso
+	shared *sync.Mutex // protege la conversación guardada entre subagentes
+	asking *sync.Mutex // una pregunta al usuario cada vez
+
+	rejected *atomic.Bool // el usuario rechazó algo a este grupo de subagentes
 }
 
 func newAgent(root string, sandbox bool) (*agent, error) {
@@ -58,6 +70,7 @@ func newAgent(root string, sandbox bool) (*agent, error) {
 		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort, language: "auto", jobs: &jobList{},
 		beforeEdit: func([]plannedEdit) error { return nil },
 		checkpoint: func([]message) error { return nil }, afterHook: func(string, string) {},
+		mcp: &mcpHub{}, shared: &sync.Mutex{}, asking: &sync.Mutex{}, rejected: &atomic.Bool{},
 	}, nil
 }
 
@@ -68,6 +81,7 @@ func (a *agent) instructions() string {
 - Be concise. Your text is rendered as Markdown in a terminal.
 - Inspect the relevant code before changing it, follow the project's conventions, and keep changes within the user's request.
 - Prefer Read, Glob, Grep, Edit and Write over shell equivalents. Read a file before editing it.
+- Use Agent for broad research or self-contained pieces of work whose details you do not need. Send independent ones in the same message to run them in parallel. For a file or symbol you can locate yourself, use the other tools: subagents cost more.
 - Use TodoWrite to track work with three or more steps.
 - Start servers, watchers and other long-running commands with run_in_background.
 - Verify changes with the project's own checks where possible. State honestly what ran, what failed and what was not verified.
@@ -80,7 +94,12 @@ func (a *agent) instructions() string {
 	if a.sandbox {
 		text.WriteString("Bash runs in a sandbox: no network, only the project is writable, /tmp is reset on each call.\n")
 	}
-	if a.perms.currentMode() == modePlan {
+	if a.kind != nil {
+		text.WriteString(a.kind.instructions())
+	}
+	if a.perms.currentMode() == modePlan && a.kind != nil {
+		text.WriteString("\nPLAN MODE is active: only read-only operations are allowed.\n")
+	} else if a.perms.currentMode() == modePlan {
 		text.WriteString("\nPLAN MODE is active: research with read-only tools and do not change anything. When the plan is complete, call ExitPlanMode with it. If the user only asked a question, just answer.\n")
 	}
 	if files := a.memoryFiles(); len(files) > 0 {
@@ -89,7 +108,13 @@ func (a *agent) instructions() string {
 			fmt.Fprintf(&text, "\n# %s\n\n%s\n", file.path, file.text)
 		}
 	}
-	text.WriteString(skillList(a.skills()))
+	if a.allows("Skill") {
+		text.WriteString(skillList(a.skills()))
+	}
+	if a.kind == nil {
+		text.WriteString(agentList(a.agentKinds()))
+	}
+	text.WriteString(a.mcp.instructions())
 	return text.String()
 }
 
@@ -106,13 +131,20 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 	if err := a.checkpoint(history); err != nil {
 		return history, err
 	}
-	a.model = model
-	record := func(u tokenUsage) { a.totals.add(model, u, time.Now()) }
+	a.model, a.url = model, url
+	record := func(u tokenUsage) {
+		a.charge(func(t *usageTotals) { t.add(model, u, time.Now()) })
+	}
+	if a.kind == nil {
+		a.mcp.wait(ctx, mcpStartWait, func() { a.front.status("Connecting MCP servers") })
+	}
 	for range maxAgentSteps {
 		if err := a.memory.compact(ctx, client, url, key, model, history, statusWriter{a.front}, compactOptions{record: record}); err != nil {
 			return history, err
 		}
-		history[len(history)-1].Content += a.jobs.notices()
+		if a.kind == nil {
+			history[len(history)-1].Content += a.jobs.notices()
+		}
 		system := a.instructions()
 		if a.memory.Summary != "" {
 			system += "\nEarlier conversation summary (context only):\n" + a.memory.Summary
@@ -149,16 +181,30 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		}
 		history = append(history, answer)
 		if len(answer.ToolCalls) == 0 {
-			a.runHooks(ctx, hookStop, toolCall{}, action{}, "")
+			if a.kind == nil {
+				a.runHooks(ctx, hookStop, toolCall{}, action{}, "")
+			}
 			return history, nil
 		}
 		first := len(history)
 		for _, call := range answer.ToolCalls {
 			history = append(history, message{Role: "tool", ToolCallID: call.ID, Content: "This operation was not started."})
 		}
-		for i, call := range answer.ToolCalls {
+		for i := 0; i < len(answer.ToolCalls); i++ {
+			call := answer.ToolCalls[i]
 			if err := ctx.Err(); err != nil {
 				return history, err
+			}
+			end := i
+			for end < len(answer.ToolCalls) && answer.ToolCalls[end].Function.Name == "Agent" {
+				end++
+			}
+			if end > i {
+				if err := a.runAgents(ctx, client, key, answer.ToolCalls[i:end], history, first+i); err != nil {
+					return history, err
+				}
+				i = end - 1
+				continue
 			}
 			slot := &history[first+i]
 			err := a.execute(ctx, client, key, call, slot, func() error { return a.checkpoint(history) })
@@ -171,6 +217,13 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		}
 	}
 	return history, fmt.Errorf("reached %d steps; use /continue to keep going", maxAgentSteps)
+}
+
+// charge anota consumo. Los subagentes comparten los totales.
+func (a *agent) charge(add func(*usageTotals)) {
+	a.shared.Lock()
+	defer a.shared.Unlock()
+	add(a.totals)
 }
 
 // execute escribe el resultado en slot. Solo devuelve un error cuando el turno
@@ -193,7 +246,10 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 			a.front.toolEnd(tool.action, result)
 		}
 	}
-	verdict := a.perms.check(tool.action)
+	verdict, denied := a.perms.check(tool.action), "Not allowed in plan mode. Only read-only operations are available."
+	if a.kind != nil && a.kind.readOnly && tool.action.kind == actionCommand && !tool.action.readOnly {
+		verdict, denied = verdictDeny, "This subagent is read-only. Use Read, Glob and Grep, or a simple command such as git log."
+	}
 	if verdict != verdictDeny {
 		if reason := a.runHooks(ctx, hookBeforeTool, call, tool.action, ""); reason != "" {
 			slot.Content = "A hook configured by the user blocked this action. It was not performed. Do not work around it.\n" + reason
@@ -206,8 +262,8 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 		}
 	}
 	if verdict == verdictDeny {
-		slot.Content = "Not allowed in plan mode. Only read-only operations are available."
-		end(toolResult{summary: "Not available in plan mode", failed: true})
+		slot.Content = denied
+		end(toolResult{summary: "Not allowed: read-only", failed: true})
 		return nil
 	}
 	if verdict == verdictAsk {
@@ -238,6 +294,11 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 		return err
 	}
 	result, err := tool.run(ctx)
+	if errors.Is(err, errRejected) {
+		slot.Content = "The user rejected an action of this subagent, so it stopped. Earlier actions may have been completed."
+		end(toolResult{summary: "Stopped: an action was rejected", failed: true})
+		return errRejected
+	}
 	if err != nil {
 		result = toolResult{text: "Error: " + err.Error(), summary: err.Error(), failed: true}
 	}
@@ -261,7 +322,7 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 func (a *agent) request(ctx context.Context, client *http.Client, url, key, model string, messages []message) (*http.Response, error) {
 	send := func(thinking bool) (*http.Response, error) {
 		payload := map[string]any{
-			"model": model, "messages": completionMessages(model, messages, thinking), "tools": agentTools,
+			"model": model, "messages": completionMessages(model, messages, thinking), "tools": a.toolList(),
 			"thinking": map[string]string{"type": "disabled"},
 			"stream":   true, "stream_options": map[string]bool{"include_usage": true},
 		}

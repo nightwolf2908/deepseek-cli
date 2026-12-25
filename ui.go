@@ -30,6 +30,8 @@ var slashCommands = []slashCommand{
 	{"/tasks", "Show and stop background tasks"},
 	{"/skills", "List custom commands and skills"},
 	{"/hooks", "List the active hooks"},
+	{"/agents", "List the available subagents"},
+	{"/mcp", "Show and reconnect MCP servers"},
 	{"/new", "Start a new conversation"},
 	{"/sessions", "Resume or delete saved conversations"},
 	{"/rewind", "Go back to an earlier message and restore files"},
@@ -38,6 +40,7 @@ var slashCommands = []slashCommand{
 	{"/cost", "Show tokens and estimated cost"},
 	{"/init", "Analyze the project and create DEEPSEEK.md"},
 	{"/continue", "Continue an unfinished turn"},
+	{"/login", "Change your DeepSeek API key"},
 	{"/exit", "Quit"},
 }
 
@@ -68,13 +71,20 @@ type (
 		err      error
 		canceled bool
 	}
-	toolStartMsg action
-	toolEndMsg   toolResult
-	todosMsg     []todoItem
-	usageMsg     tokenUsage
-	statusMsg    string
-	noticeMsg    string
-	askMsg       struct {
+	toolStartMsg  action
+	toolEndMsg    toolResult
+	agentStartMsg action
+	agentStepMsg  struct{ id, text string }
+	agentEndMsg   struct {
+		action action
+		result toolResult
+	}
+	mcpMsg    struct{ server *mcpServer }
+	todosMsg  []todoItem
+	usageMsg  tokenUsage
+	statusMsg string
+	noticeMsg string
+	askMsg    struct {
 		action action
 		reply  chan decision
 	}
@@ -99,15 +109,28 @@ type (
 // uiFrontend traslada los avisos del agente al bucle de la interfaz.
 type uiFrontend struct{ ui *ui }
 
-func (f uiFrontend) text(delta string)              { f.ui.send(textMsg(delta)) }
-func (f uiFrontend) reasoning(delta string)         { f.ui.send(reasoningMsg(delta)) }
-func (f uiFrontend) textEnd()                       { f.ui.send(textEndMsg{}) }
-func (f uiFrontend) toolStart(a action)             { f.ui.send(toolStartMsg(a)) }
-func (f uiFrontend) toolEnd(_ action, r toolResult) { f.ui.send(toolEndMsg(r)) }
-func (f uiFrontend) todos(items []todoItem)         { f.ui.send(todosMsg(items)) }
-func (f uiFrontend) usage(u tokenUsage)             { f.ui.send(usageMsg(u)) }
-func (f uiFrontend) notice(text string)             { f.ui.send(noticeMsg(text)) }
-func (f uiFrontend) status(text string)             { f.ui.send(statusMsg(text)) }
+func (f uiFrontend) text(delta string)      { f.ui.send(textMsg(delta)) }
+func (f uiFrontend) reasoning(delta string) { f.ui.send(reasoningMsg(delta)) }
+func (f uiFrontend) textEnd()               { f.ui.send(textEndMsg{}) }
+func (f uiFrontend) toolStart(a action) {
+	if a.kind == actionAgent {
+		f.ui.send(agentStartMsg(a))
+	} else {
+		f.ui.send(toolStartMsg(a))
+	}
+}
+func (f uiFrontend) toolEnd(a action, r toolResult) {
+	if a.kind == actionAgent {
+		f.ui.send(agentEndMsg{a, r})
+	} else {
+		f.ui.send(toolEndMsg(r))
+	}
+}
+func (f uiFrontend) agentProgress(id, text string) { f.ui.send(agentStepMsg{id, text}) }
+func (f uiFrontend) todos(items []todoItem)        { f.ui.send(todosMsg(items)) }
+func (f uiFrontend) usage(u tokenUsage)            { f.ui.send(usageMsg(u)) }
+func (f uiFrontend) notice(text string)            { f.ui.send(noticeMsg(text)) }
+func (f uiFrontend) status(text string)            { f.ui.send(statusMsg(text)) }
 func (f uiFrontend) ask(ctx context.Context, a action) decision {
 	reply := make(chan decision, 1)
 	f.ui.send(askMsg{a, reply})
@@ -127,7 +150,7 @@ type choice struct {
 type menuItem struct{ value, description string }
 
 type picker struct {
-	kind    string // "model", "effort", "sessions", "rewind", "restore", "config", "permissions" o "tasks"
+	kind    string // "model", "effort", "sessions", "rewind", "restore", "config", "permissions", "tasks" o "mcp"
 	point   int    // punto elegido en "rewind"
 	title   string
 	items   []menuItem
@@ -136,6 +159,8 @@ type picker struct {
 	jobs    []*job
 	confirm bool
 }
+
+type agentRow struct{ id, title, step string }
 
 type ui struct {
 	send   func(tea.Msg)
@@ -163,6 +188,8 @@ type ui struct {
 	thought       string // razonamiento en curso
 	thinkingSince time.Time
 	todoList      []todoItem
+	agents        []agentRow // subagentes en marcha
+	setup         *setup     // bienvenida o cambio de clave; nil si no se muestra
 	status        string
 
 	contextTokens int
@@ -268,6 +295,9 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 			u.screen.redraw()
 		}
 	case tea.MouseMsg:
+		if u.setup != nil {
+			return nil
+		}
 		return u.screen.mouse(msg)
 	case copiedMsg:
 		u.hint = "Text copied"
@@ -299,6 +329,32 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		u.print(func() string { return "\n" + renderToolStart(action(msg), &u.md, u.width) })
 	case toolEndMsg:
 		u.print(func() string { return u.output(toolResult(msg), 6) })
+	case agentStartMsg:
+		u.agents = append(u.agents, agentRow{id: msg.id, title: msg.title, step: "starting"})
+	case agentStepMsg:
+		for i := range u.agents {
+			if u.agents[i].id == msg.id {
+				u.agents[i].step = msg.text
+			}
+		}
+	case agentEndMsg:
+		u.agents = slices.DeleteFunc(u.agents, func(row agentRow) bool { return row.id == msg.action.id })
+		u.print(func() string {
+			return "\n" + renderToolStart(msg.action, &u.md, u.width) + "\n" + u.output(msg.result, 6)
+		})
+	case mcpMsg:
+		if text := msg.server.describe(); strings.HasPrefix(text, "failed") {
+			u.styled(styleWarn, "MCP server "+msg.server.name+" "+clipLines(text, 3)+"\nUse /mcp to reconnect it.")
+		}
+		if u.pick != nil && u.pick.kind == "mcp" {
+			u.openMCP(u.pick.index)
+		}
+	case keyCheckedMsg:
+		u.keyChecked(msg)
+	case keyPastedMsg:
+		if u.setup != nil && u.setup.checking == 0 {
+			u.setup.paste(msg.text)
+		}
 	case todosMsg:
 		u.todoList = msg
 	case usageMsg:
@@ -352,6 +408,9 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case turnDoneMsg:
 		return u.finishTurn(msg)
 	case tea.KeyMsg:
+		if u.setup != nil {
+			return u.setupKey(msg)
+		}
 		return u.handleKey(msg)
 	default:
 		var cmd tea.Cmd
@@ -424,7 +483,7 @@ func (u *ui) stopWorking() {
 	if u.cancel != nil {
 		u.cancel()
 	}
-	u.cancel, u.working, u.asking, u.status = nil, false, nil, ""
+	u.cancel, u.working, u.asking, u.status, u.agents = nil, false, nil, "", nil
 }
 
 func (u *ui) startTurn(prompt, shown, image string) tea.Cmd {
@@ -455,7 +514,15 @@ func (u *ui) finishTurn(msg turnDoneMsg) tea.Cmd {
 		u.styled(styleWarn, "Action rejected. Tell me what to do differently.")
 	case msg.err != nil:
 		u.failure(msg.err)
-		u.notice("Use /continue to resume this turn.")
+		var failure *apiHTTPError
+		switch errors.As(msg.err, &failure); {
+		case failure != nil && failure.status == http.StatusUnauthorized:
+			u.notice("Use /login to change your API key, and then /continue.")
+		case failure != nil && failure.status == http.StatusPaymentRequired:
+			u.notice("Add credit at " + topUpPage + " and then use /continue.")
+		default:
+			u.notice("Use /continue to resume this turn.")
+		}
 	}
 	if err := u.store.save(&u.session); err != nil {
 		u.failure(err)
@@ -1067,6 +1134,18 @@ func (u *ui) openTasks() {
 	}
 }
 
+func (u *ui) openMCP(index int) {
+	servers := u.agent.mcp.servers
+	if len(servers) == 0 {
+		u.notice("There are no MCP servers. Add one from your terminal with: deepseek mcp add")
+		return
+	}
+	u.pick = &picker{kind: "mcp", title: "MCP servers", index: index}
+	for _, s := range servers {
+		u.pick.items = append(u.pick.items, menuItem{s.name, strings.ReplaceAll(s.describe(), "\n", " ")})
+	}
+}
+
 func (u *ui) openSessions() {
 	entries, err := u.home.entries()
 	if err != nil {
@@ -1114,6 +1193,11 @@ func (u *ui) pickKey(key tea.KeyMsg) tea.Cmd {
 		p.index = min(len(p.items)-1, p.index+1)
 	case "esc", "q":
 		u.pick = nil
+	case "r":
+		if p.kind == "mcp" {
+			u.agent.mcp.servers[p.index].connect()
+			u.openMCP(p.index)
+		}
 	case "d":
 		switch p.kind {
 		case "sessions":
@@ -1140,6 +1224,9 @@ func (u *ui) pickKey(key tea.KeyMsg) tea.Cmd {
 		u.pick = nil
 		switch p.kind {
 		case "permissions":
+			return nil
+		case "mcp":
+			u.report(u.agent.mcp.servers[p.index].report())
 			return nil
 		case "tasks":
 			j := p.jobs[p.index]
@@ -1292,6 +1379,12 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 		}
 		u.printUser("/continue")
 		return u.startTurn("Continue the unfinished task from the saved progress. Inspect the current state before retrying any operation whose outcome is unknown.", "/continue", "")
+	case "/agents":
+		u.report(agentReport(u.agent.agentKinds()))
+	case "/mcp":
+		u.openMCP(0)
+	case "/login":
+		u.openLogin()
 	case "/hooks":
 		u.report(u.agent.hooks.report())
 	case "/skills":
@@ -1327,7 +1420,7 @@ func (u *ui) useWorkspace(store sessionStore, workspace string) error {
 		next.perms.setMode(u.agent.perms.currentMode())
 	}
 	next.front, next.effort = uiFrontend{u}, u.agent.effort
-	next.language, next.jobs, next.hooks = u.agent.language, u.agent.jobs, u.agent.hooks
+	next.language, next.jobs, next.hooks, next.mcp = u.agent.language, u.agent.jobs, u.agent.hooks, u.agent.mcp
 	u.agent, u.store = next, store
 	u.todoList, u.contextTokens, u.pastes = nil, 0, map[string]string{}
 	return nil
@@ -1406,6 +1499,9 @@ func (u *ui) View() string {
 	if !u.welcomed || u.quitting {
 		return ""
 	}
+	if u.setup != nil {
+		return u.setupView()
+	}
 	var live []string
 	if strings.TrimSpace(u.live) != "" {
 		bullet := "● "
@@ -1434,6 +1530,11 @@ func (u *ui) activityView() []string {
 			}
 		}
 		rows = append(rows, u.workingLine())
+		for _, row := range u.agents {
+			title := ansi.Truncate(terminalText(row.title), max(20, u.width/2), "…")
+			step := strings.ReplaceAll(terminalText(row.step), "\n", " ")
+			rows = append(rows, ansi.Truncate("  ◦ "+title+styleDim.Render(" · "+step), u.width-1, "…"))
+		}
 	} else if len(u.todoList) > 0 {
 		rows = append(rows, "")
 	}
@@ -1457,6 +1558,11 @@ func (u *ui) workingLine() string {
 	frames := []string{"∙", "•", "●", "•"}
 	elapsed := time.Since(u.started)
 	label := workingWords[int(elapsed.Seconds())/8%len(workingWords)]
+	if len(u.agents) == 1 {
+		label = "Waiting for a subagent"
+	} else if len(u.agents) > 1 {
+		label = fmt.Sprintf("Waiting for %d subagents", len(u.agents))
+	}
 	if u.thought != "" {
 		label = "Thinking"
 	}
@@ -1516,6 +1622,8 @@ func (u *ui) bottomView() string {
 			help = "↑/↓ move · enter change · esc close"
 		case "permissions":
 			help = "↑/↓ move · d remove · esc close"
+		case "mcp":
+			help = "↑/↓ move · enter show tools · r reconnect · esc close"
 		case "tasks":
 			help = "↑/↓ move · enter show output · d stop · esc close"
 		}
@@ -1541,6 +1649,8 @@ func askTitle(a action) string {
 		return "Apply this change?"
 	case actionCommand:
 		return "Run this command?"
+	case actionMCP:
+		return "Use this MCP tool?"
 	case actionPlan:
 		return "Go ahead with this plan?"
 	case actionWeb:

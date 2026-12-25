@@ -149,8 +149,15 @@ func (a *agent) attach(store sessionStore, session *savedSession, prompt string)
 	}
 	session.Checkpoints = append(session.Checkpoints, checkpoint{Messages: len(session.Messages), Prompt: prompt})
 	a.memory, a.totals = &session.Memory, &session.Usage
-	a.beforeEdit = func(planned []plannedEdit) error { return store.recordEdits(session, planned) }
+	// Varios subagentes pueden editar mientras se guarda la conversación.
+	a.beforeEdit = func(planned []plannedEdit) error {
+		a.shared.Lock()
+		defer a.shared.Unlock()
+		return store.recordEdits(session, planned)
+	}
 	a.afterHook = func(path, content string) {
+		a.shared.Lock()
+		defer a.shared.Unlock()
 		files := session.Checkpoints[len(session.Checkpoints)-1].Files
 		for i := range files {
 			if files[i].Path == path {
@@ -159,6 +166,8 @@ func (a *agent) attach(store sessionStore, session *savedSession, prompt string)
 		}
 	}
 	a.checkpoint = func(history []message) error {
+		a.shared.Lock()
+		defer a.shared.Unlock()
 		session.Messages, session.Pending = history, true
 		return store.save(session)
 	}

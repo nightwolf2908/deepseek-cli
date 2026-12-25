@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -20,47 +19,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.5.0"
-
-func readAPIKey() (string, error) {
-	if key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); key != "" {
-		return key, nil
-	}
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("could not find the configuration directory: %w", err)
-	}
-	dir := filepath.Join(configDir, "deepseek-cli")
-	path := filepath.Join(dir, "api-key")
-	saved, err := os.ReadFile(path)
-	if err == nil {
-		if key := strings.TrimSpace(string(saved)); key != "" {
-			return key, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("could not read the saved key: %w", err)
-	}
-
-	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return "", errors.New("open a terminal to enter your DeepSeek key, or set DEEPSEEK_API_KEY")
-	}
-	defer terminal.Close()
-	fmt.Fprint(terminal, "DeepSeek API key (hidden while you type): ")
-	input, err := term.ReadPassword(int(terminal.Fd()))
-	fmt.Fprintln(terminal)
-	if err != nil {
-		return "", fmt.Errorf("could not read the key: %w", err)
-	}
-	key := strings.TrimSpace(string(input))
-	if key == "" {
-		return "", errors.New("the key is empty")
-	}
-	if err := writePrivateFile(dir, path, []byte(key+"\n")); err != nil {
-		return "", fmt.Errorf("could not save the key: %w", err)
-	}
-	return key, nil
-}
+const version = "0.6.0"
 
 func writePrivateFile(dir, path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -79,11 +38,19 @@ func writePrivateFile(dir, path string, data []byte) error {
 }
 
 func run() error {
+	// Solo estas formas exactas: "mcp" también puede empezar una pregunta.
+	if args := os.Args[1:]; len(args) > 0 && args[0] == "mcp" && (len(args) == 1 || slices.Contains([]string{"add", "list", "remove"}, args[1])) {
+		return runMCPCommand(args[1:], os.Stdout)
+	}
 	config, err := loadSettings()
 	if err != nil {
 		return err
 	}
 	hooks, err := loadHooks()
+	if err != nil {
+		return err
+	}
+	servers, err := loadMCPConfig()
 	if err != nil {
 		return err
 	}
@@ -101,6 +68,7 @@ func run() error {
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: deepseek [options] [prompt]")
 		fmt.Fprintln(flag.CommandLine.Output(), "Without a prompt it opens the interactive interface. It also accepts piped text.")
+		fmt.Fprintln(flag.CommandLine.Output(), "To connect external tools: deepseek mcp add|list|remove")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -142,6 +110,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if key == "" && !interactive {
+		return errNoKey
+	}
 	store, err := openSessionStore()
 	if err != nil {
 		return err
@@ -154,6 +125,8 @@ func run() error {
 	assistant.effort, assistant.language = *effort, config.Language
 	assistant.hooks = hooks
 	defer assistant.jobs.stopAll()
+	assistant.mcp = newMCPHub(servers)
+	defer assistant.mcp.close()
 	var last sessionEntry
 	if resumeLast {
 		if last, err = store.latest(); err != nil {
@@ -171,6 +144,11 @@ func run() error {
 			front.tty = tty
 		}
 		assistant.front = front
+		assistant.mcp.start(func(s *mcpServer) {
+			if text := s.describe(); strings.HasPrefix(text, "failed") {
+				front.notice("MCP server " + s.name + " " + text)
+			}
+		})
 		question := message{Role: "user", Content: prompt}
 		if !resumeLast {
 			_, err := assistant.respond(ctx, client, chatEndpoint(), key, *model, []message{question})
@@ -187,6 +165,9 @@ func run() error {
 	}
 
 	ui := newUI(assistant, store, client, key, *model, config, lipgloss.HasDarkBackground())
+	if key == "" {
+		ui.setup = newSetup(config)
+	}
 	switch {
 	case resumeLast:
 		if err := ui.resume(last); err != nil {
@@ -198,6 +179,7 @@ func run() error {
 	}
 	program := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	ui.send = program.Send
+	assistant.mcp.start(func(s *mcpServer) { program.Send(mcpMsg{s}) })
 	// Si se cierra la ventana, hay que salir por la vía normal para detener
 	// las tareas en segundo plano.
 	hangup := make(chan os.Signal, 1)

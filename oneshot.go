@@ -39,11 +39,17 @@ func (f *plainFrontend) status(text string) {
 	}
 }
 
+func (f *plainFrontend) agentProgress(string, string) {}
+
 func (f *plainFrontend) toolStart(a action) {
 	fmt.Fprintln(os.Stderr, renderToolStart(a, &f.md, 100))
 }
 
-func (f *plainFrontend) toolEnd(_ action, result toolResult) {
+func (f *plainFrontend) toolEnd(a action, result toolResult) {
+	if a.kind == actionAgent { // varios pueden terminar en cualquier orden
+		fmt.Fprintln(os.Stderr, renderToolStart(a, &f.md, 100)+"\n"+renderToolEnd(result, 100))
+		return
+	}
 	fmt.Fprintln(os.Stderr, renderToolEnd(result, 100))
 }
 

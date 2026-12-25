@@ -11,26 +11,33 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type fakeFrontend struct {
+	mu      sync.Mutex // los subagentes avisan a la vez
 	answer  decision
 	asked   []action
 	results []toolResult
 	output  strings.Builder
 }
 
-func (f *fakeFrontend) text(s string)                  { f.output.WriteString(s) }
-func (f *fakeFrontend) reasoning(string)               {}
-func (f *fakeFrontend) textEnd()                       {}
-func (f *fakeFrontend) toolStart(action)               {}
-func (f *fakeFrontend) toolEnd(_ action, r toolResult) { f.results = append(f.results, r) }
-func (f *fakeFrontend) todos([]todoItem)               {}
-func (f *fakeFrontend) notice(string)                  {}
-func (f *fakeFrontend) usage(tokenUsage)               {}
-func (f *fakeFrontend) status(string)                  {}
+func (f *fakeFrontend) text(s string)    { f.output.WriteString(s) }
+func (f *fakeFrontend) reasoning(string) {}
+func (f *fakeFrontend) textEnd()         {}
+func (f *fakeFrontend) toolStart(action) {}
+func (f *fakeFrontend) toolEnd(_ action, r toolResult) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.results = append(f.results, r)
+}
+func (f *fakeFrontend) todos([]todoItem)             {}
+func (f *fakeFrontend) notice(string)                {}
+func (f *fakeFrontend) agentProgress(string, string) {}
+func (f *fakeFrontend) usage(tokenUsage)             {}
+func (f *fakeFrontend) status(string)                {}
 func (f *fakeFrontend) ask(_ context.Context, a action) decision {
 	f.asked = append(f.asked, a)
 	return f.answer

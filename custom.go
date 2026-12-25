@@ -15,6 +15,7 @@ type customPrompt struct {
 	name, description, body string
 	dir                     string // carpeta de la skill, para sus archivos
 	project                 bool
+	fields                  map[string]string // cabecera
 }
 
 const projectConfigDir = ".deepseek"
@@ -88,7 +89,7 @@ func (a *agent) loadPrompts(kind string) []customPrompt {
 			if body == "" {
 				continue
 			}
-			prompt.body, prompt.description = body, fields["description"]
+			prompt.body, prompt.description, prompt.fields = body, fields["description"], fields
 			if prompt.description == "" {
 				prompt.description, _, _ = strings.Cut(body, "\n")
 			}

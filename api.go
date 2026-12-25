@@ -13,8 +13,6 @@ import (
 	"strings"
 )
 
-const defaultEndpoint = "https://api.deepseek.com/chat/completions"
-
 var deepSeekModels = []string{"deepseek-flash", "deepseek-v4-pro"}
 
 // Niveles de razonamiento. Los tres últimos son los que admite la API.
@@ -22,21 +20,17 @@ var effortLevels = []string{"off", "low", "high", "max"}
 
 const defaultEffort = "high"
 
-// chatEndpoint permite usar un servidor compatible, por ejemplo en las pruebas.
-func chatEndpoint() string {
+// apiBase permite usar un servidor compatible, por ejemplo en las pruebas.
+func apiBase() string {
 	if base := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/"); base != "" {
-		return base + "/chat/completions"
+		return base
 	}
-	return defaultEndpoint
+	return "https://api.deepseek.com"
 }
 
-func toolsEndpoint(name string) string {
-	base := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
-	if base == "" {
-		base = "https://api.deepseek.com"
-	}
-	return base + "/v1/tools/" + name
-}
+func chatEndpoint() string { return apiBase() + "/chat/completions" }
+
+func toolsEndpoint(name string) string { return apiBase() + "/v1/tools/" + name }
 
 type toolFunction struct {
 	Name      string `json:"name"`

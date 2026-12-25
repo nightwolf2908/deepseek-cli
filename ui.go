@@ -24,8 +24,14 @@ type slashCommand struct{ name, description string }
 var slashCommands = []slashCommand{
 	{"/help", "Muestra los comandos y atajos"},
 	{"/model", "Cambia el modelo de DeepSeek"},
+	{"/effort", "Ajusta cuánto razona antes de responder"},
 	{"/new", "Empieza una conversación nueva"},
 	{"/sessions", "Retoma o elimina conversaciones guardadas"},
+	{"/rewind", "Vuelve a un mensaje anterior y restaura archivos"},
+	{"/compact", "Resume la conversación; admite qué conservar"},
+	{"/context", "Muestra cuánto contexto se está usando"},
+	{"/cost", "Muestra los tokens y el costo estimado"},
+	{"/init", "Analiza el proyecto y crea DEEPSEEK.md"},
 	{"/continue", "Sigue con un turno sin terminar"},
 	{"/exit", "Cierra el programa"},
 }
@@ -36,7 +42,7 @@ Atajos
   enter              Enviar; si está trabajando, el mensaje queda en espera
   ctrl+j · alt+enter Nueva línea (también \ y enter)
   shift+tab          Cambiar de modo: normal, aceptar ediciones, plan, automático
-  esc                Interrumpir; dos veces en reposo borra el texto
+  esc                Interrumpir; dos veces borra el texto o, si está vacío, abre /rewind
   ↑ / ↓              Mensajes anteriores
   @archivo           Mencionar un archivo del proyecto
   !comando           Ejecutar un comando tú mismo
@@ -49,7 +55,12 @@ var workingWords = []string{"Buceando", "Nadando", "Explorando el fondo", "Sigui
 
 type (
 	textMsg      string
+	reasoningMsg string
 	textEndMsg   struct{}
+	compactMsg   struct {
+		err      error
+		canceled bool
+	}
 	toolStartMsg action
 	toolEndMsg   toolResult
 	todosMsg     []todoItem
@@ -81,6 +92,7 @@ type (
 type uiFrontend struct{ ui *ui }
 
 func (f uiFrontend) text(delta string)              { f.ui.send(textMsg(delta)) }
+func (f uiFrontend) reasoning(delta string)         { f.ui.send(reasoningMsg(delta)) }
 func (f uiFrontend) textEnd()                       { f.ui.send(textEndMsg{}) }
 func (f uiFrontend) toolStart(a action)             { f.ui.send(toolStartMsg(a)) }
 func (f uiFrontend) toolEnd(_ action, r toolResult) { f.ui.send(toolEndMsg(r)) }
@@ -106,7 +118,8 @@ type choice struct {
 type menuItem struct{ value, description string }
 
 type picker struct {
-	kind    string // "model" o "sessions"
+	kind    string // "model", "effort", "sessions", "rewind" o "restore"
+	point   int    // punto elegido en "rewind"
 	title   string
 	items   []menuItem
 	index   int
@@ -132,19 +145,21 @@ type ui struct {
 	screen   screen
 	quitting bool
 
-	live      string // Markdown que aún no se ha pasado al historial
-	textShown bool   // ya se imprimió parte de la respuesta actual
-	todoList  []todoItem
-	status    string
-	tokens    int
+	live          string // Markdown que aún no se ha pasado al historial
+	textShown     bool   // ya se imprimió parte de la respuesta actual
+	thought       string // razonamiento en curso
+	thinkingSince time.Time
+	todoList      []todoItem
+	status        string
 
-	working  bool
-	started  time.Time
-	ticks    int
-	tickID   int
-	cancel   context.CancelFunc
-	turnOver chan struct{}
-	queue    []string
+	contextTokens int
+	working       bool
+	started       time.Time
+	ticks         int
+	tickID        int
+	cancel        context.CancelFunc
+	turnOver      chan struct{}
+	queue         []string
 
 	asking  *askMsg
 	askedAt time.Time
@@ -228,7 +243,11 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		u.fitInput()
 		if !u.welcomed {
 			u.welcomed = true
-			u.print(u.welcome)
+			if len(u.screen.blocks) == 0 {
+				u.print(u.welcome)
+			} else {
+				u.screen.redraw() // conversación retomada al arrancar
+			}
 		} else if resized {
 			u.screen.redraw()
 		}
@@ -244,7 +263,13 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 			u.ticks++
 			return u.tick()
 		}
+	case reasoningMsg:
+		if u.thought == "" {
+			u.thinkingSince = time.Now()
+		}
+		u.thought += string(msg)
 	case textMsg:
+		u.finishThought()
 		u.live += string(msg)
 		ready, rest := splitMarkdown(u.live)
 		if strings.TrimSpace(ready) != "" {
@@ -252,6 +277,7 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 			u.live = rest
 		}
 	case textEndMsg:
+		u.finishThought()
 		u.finishText()
 	case toolStartMsg:
 		u.print(func() string { return "\n" + renderToolStart(action(msg), &u.md, u.width) })
@@ -260,7 +286,7 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case todosMsg:
 		u.todoList = msg
 	case usageMsg:
-		u.tokens = msg.Prompt + msg.Completion
+		u.contextTokens = msg.Prompt + msg.Completion
 	case statusMsg:
 		u.status = string(msg)
 	case askMsg:
@@ -282,6 +308,21 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		u.session.Messages = append(u.session.Messages, message{Role: "user",
 			Content: "I ran this command myself:\n$ " + msg.command + "\n\nOutput:\n" + orDefault(msg.output, "(no output)")})
 		return tea.Batch(u.loadFiles(), u.nextQueued())
+	case compactMsg:
+		u.stopWorking()
+		switch {
+		case msg.canceled:
+			u.styled(styleWarn, "Resumen interrumpido. La conversación sigue igual.")
+		case msg.err != nil:
+			u.failure(msg.err)
+		default:
+			u.contextTokens, u.session.Context = 0, 0
+			u.notice("Conversación resumida. El historial completo sigue guardado.")
+		}
+		if err := u.store.save(&u.session); err != nil {
+			u.failure(err)
+		}
+		return u.nextQueued()
 	case turnDoneMsg:
 		return u.finishTurn(msg)
 	case tea.KeyMsg:
@@ -308,6 +349,15 @@ func (u *ui) printAnswer(text string) {
 		u.textShown = true
 	}
 	u.print(func() string { return "\n" + hang(bullet, u.md.render(text, u.width-4), u.width) })
+}
+
+func (u *ui) finishThought() {
+	if u.thought == "" {
+		return
+	}
+	u.thought = ""
+	seconds := max(1, int(time.Since(u.thinkingSince).Round(time.Second).Seconds()))
+	u.print(func() string { return "\n" + styleDim.Italic(true).Render(fmt.Sprintf("  ∴ Pensó %d s", seconds)) })
 }
 
 func (u *ui) finishText() {
@@ -344,16 +394,10 @@ func (u *ui) stopWorking() {
 	u.cancel, u.working, u.asking, u.status = nil, false, nil, ""
 }
 
-func (u *ui) startTurn(prompt, image string) tea.Cmd {
+func (u *ui) startTurn(prompt, shown, image string) tea.Cmd {
 	ctx, tick := u.startWorking()
 	pending := append(slices.Clip(u.session.Messages), message{Role: "user", Content: prompt, Image: image})
-	u.session.Agent = true
-	store, session := u.store, &u.session
-	u.agent.memory = &session.Memory
-	u.agent.checkpoint = func(history []message) error {
-		session.Messages, session.Pending = history, true
-		return store.save(session)
-	}
+	u.agent.attach(u.store, &u.session, shown)
 	over := make(chan struct{})
 	u.turnOver = over
 	model := u.model
@@ -365,9 +409,11 @@ func (u *ui) startTurn(prompt, image string) tea.Cmd {
 }
 
 func (u *ui) finishTurn(msg turnDoneMsg) tea.Cmd {
+	u.finishThought()
 	u.finishText()
 	u.stopWorking()
 	u.session.Messages = msg.history
+	u.session.Context = u.contextTokens
 	u.session.Pending = msg.err != nil && !errors.Is(msg.err, errRejected)
 	switch {
 	case msg.canceled:
@@ -456,12 +502,19 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		case u.working:
 			u.cancel()
 			u.status = "Interrumpiendo"
+		case time.Since(u.lastEsc) < time.Second && u.input.Value() == "" && u.image == "":
+			u.lastEsc = time.Time{}
+			u.openRewind()
 		case time.Since(u.lastEsc) < time.Second:
+			u.lastEsc = time.Time{}
 			u.setInput("")
 			u.image = ""
 		case u.input.Value() != "":
 			u.lastEsc = time.Now()
 			u.hint = "Pulsa esc otra vez para borrar el texto"
+		default:
+			u.lastEsc = time.Now()
+			u.hint = "Pulsa esc otra vez para volver a un mensaje anterior"
 		}
 		return nil
 	case "up", "down", "ctrl+p", "ctrl+n":
@@ -753,6 +806,83 @@ func (u *ui) openModels() {
 	}
 }
 
+func (u *ui) openEffort() {
+	u.pick = &picker{kind: "effort", title: "Razonamiento", index: slices.Index(effortLevels, u.agent.effort)}
+	for i, text := range []string{"Sin razonar: más rápido y barato", "Ligero", "Recomendado", "Máximo: más lento y caro"} {
+		if effortLevels[i] == u.agent.effort {
+			text += " · actual"
+		}
+		u.pick.items = append(u.pick.items, menuItem{effortLevels[i], text})
+	}
+}
+
+func (u *ui) openRewind() {
+	points := u.session.Checkpoints
+	if len(points) == 0 {
+		u.notice("Esta conversación no tiene puntos a los que volver.")
+		return
+	}
+	// El más reciente va primero: el elemento i es el punto point-i.
+	u.pick = &picker{kind: "rewind", title: "Volver a antes de…", point: len(points) - 1}
+	for i := len(points) - 1; i >= 0; i-- {
+		files := map[string]bool{}
+		for _, point := range points[i:] {
+			for _, file := range point.Files {
+				files[file.Path] = true
+			}
+		}
+		text := "sin archivos editados"
+		if len(files) > 0 {
+			text = fmt.Sprintf("%d archivos por restaurar", len(files))
+		}
+		u.pick.items = append(u.pick.items, menuItem{shortSessionTitle(points[i].Prompt), text})
+	}
+}
+
+func (u *ui) openRestore(index int) {
+	u.pick = &picker{kind: "restore", title: "¿Qué quieres restaurar?", point: index, items: []menuItem{
+		{"Conversación y archivos", "Deja todo como antes de ese mensaje"},
+		{"Solo la conversación", "Conserva los archivos como están"},
+		{"Solo los archivos", "Conserva la conversación"},
+	}}
+}
+
+func (u *ui) rewind(index int, conversation, files bool) {
+	var result rewindResult
+	if files {
+		var err error
+		result, err = u.store.restoreFiles(&u.session, index)
+		clear(u.agent.seen) // habrá que leerlos otra vez antes de editarlos
+		if err != nil {
+			u.failure(err)
+			conversation = false
+		}
+	}
+	if conversation {
+		prompt := u.session.rewindConversation(index)
+		u.todoList, u.contextTokens, u.session.Context = nil, 0, 0
+		u.showConversation()
+		u.setInput(prompt)
+		u.menuHidden = true
+	} else if len(result.restored) > 0 {
+		u.session.Messages = append(u.session.Messages, message{Role: "user",
+			Content: "I restored these files to an earlier version. Read them again before relying on their content:\n" + strings.Join(result.restored, "\n")})
+	}
+	if files {
+		text := "Archivos restaurados: ninguno."
+		if len(result.restored) > 0 {
+			text = "Archivos restaurados:\n" + strings.Join(result.restored, "\n")
+		}
+		u.notice(text)
+		if len(result.skipped) > 0 {
+			u.styled(styleWarn, "Sin tocar, porque cambiaron después de que los editara el agente:\n"+strings.Join(result.skipped, "\n"))
+		}
+	}
+	if err := u.store.save(&u.session); err != nil {
+		u.failure(err)
+	}
+}
+
 func (u *ui) openSessions() {
 	entries, err := u.home.entries()
 	if err != nil {
@@ -804,10 +934,21 @@ func (u *ui) pickKey(key tea.KeyMsg) tea.Cmd {
 		p.confirm = p.kind == "sessions"
 	case "enter":
 		u.pick = nil
-		if p.kind == "model" {
+		switch p.kind {
+		case "model":
 			u.model = p.items[p.index].value
 			u.notice("Modelo: " + u.model)
 			return nil
+		case "effort":
+			u.agent.effort = effortLevels[p.index]
+			u.notice("Razonamiento: " + u.agent.effort)
+			return nil
+		case "rewind":
+			u.openRestore(p.point - p.index)
+			return nil
+		case "restore":
+			u.rewind(p.point, p.index != 2, p.index != 1)
+			return u.loadFiles()
 		}
 		if err := u.resume(p.entries[p.index]); err != nil {
 			u.failure(err)
@@ -829,7 +970,7 @@ func (u *ui) submit(raw string) tea.Cmd {
 		case strings.HasPrefix(text, "!"):
 			return u.runUserCommand(strings.TrimSpace(text[1:]))
 		case strings.HasPrefix(command, "/") && !strings.Contains(command[1:], "/"):
-			return u.slash(command)
+			return u.slash(command, strings.TrimSpace(strings.TrimPrefix(text, command)))
 		}
 	}
 	u.image = ""
@@ -842,7 +983,7 @@ func (u *ui) submit(raw string) tea.Cmd {
 	}
 	u.screen.follow = true
 	u.printUser(shown)
-	return u.startTurn(text, image)
+	return u.startTurn(text, shown, image)
 }
 
 func (u *ui) printUser(text string) {
@@ -865,7 +1006,31 @@ func (u *ui) runUserCommand(command string) tea.Cmd {
 	})
 }
 
-func (u *ui) slash(command string) tea.Cmd {
+func (u *ui) compact(focus string) tea.Cmd {
+	if len(u.session.Messages) <= u.session.Memory.Through {
+		u.notice("No hay nada nuevo que resumir.")
+		return nil
+	}
+	ctx, tick := u.startWorking()
+	u.status = "Resumiendo la conversación"
+	over := make(chan struct{})
+	u.turnOver = over
+	session, model := &u.session, u.model
+	return tea.Batch(tick, func() tea.Msg {
+		defer close(over)
+		err := session.Memory.compact(ctx, u.client, chatEndpoint(), u.key, model, session.Messages, statusWriter{uiFrontend{u}}, compactOptions{
+			force: true, focus: focus, record: func(t tokenUsage) { session.Usage.add(model, t, time.Now()) },
+		})
+		return compactMsg{err, ctx.Err() != nil}
+	})
+}
+
+func (u *ui) report(text string) {
+	u.screen.follow = true
+	u.print(func() string { return "\n" + hang("  ", terminalText(text), u.width) })
+}
+
+func (u *ui) slash(command, argument string) tea.Cmd {
 	switch command {
 	case "/exit", "/quit":
 		u.quitting = true
@@ -874,9 +1039,21 @@ func (u *ui) slash(command string) tea.Cmd {
 		for _, option := range slashCommands {
 			fmt.Fprintf(&list, "  %-18s %s\n", option.name, option.description)
 		}
-		help := fmt.Sprintf(helpText, list.String())
-		u.screen.follow = true
-		u.print(func() string { return "\n" + hang("  ", help, u.width) })
+		u.report(fmt.Sprintf(helpText, list.String()))
+	case "/effort":
+		u.openEffort()
+	case "/rewind":
+		u.openRewind()
+	case "/compact":
+		return u.compact(argument)
+	case "/cost":
+		u.report(u.session.Usage.report())
+	case "/context":
+		u.agent.memory = &u.session.Memory
+		u.report(u.agent.contextReport(u.session.Messages, u.contextTokens))
+	case "/init":
+		u.printUser("/init")
+		return u.startTurn(initPrompt, "/init", "")
 	case "/model":
 		u.openModels()
 	case "/sessions", "/resume":
@@ -896,7 +1073,7 @@ func (u *ui) slash(command string) tea.Cmd {
 			return nil
 		}
 		u.printUser("/continue")
-		return u.startTurn("Continue the unfinished task from the saved progress. Inspect the current state before retrying any operation whose outcome is unknown.", "")
+		return u.startTurn("Continue the unfinished task from the saved progress. Inspect the current state before retrying any operation whose outcome is unknown.", "/continue", "")
 	default:
 		u.notice("Comando desconocido. Escribe /help para ver los disponibles.")
 	}
@@ -913,9 +1090,9 @@ func (u *ui) useWorkspace(store sessionStore, workspace string) error {
 	if next.root == u.agent.root {
 		next.perms.setMode(u.agent.perms.currentMode())
 	}
-	next.front = uiFrontend{u}
+	next.front, next.effort = uiFrontend{u}, u.agent.effort
 	u.agent, u.store = next, store
-	u.todoList, u.tokens, u.pastes = nil, 0, map[string]string{}
+	u.todoList, u.contextTokens, u.pastes = nil, 0, map[string]string{}
 	return nil
 }
 
@@ -930,19 +1107,34 @@ func (u *ui) resume(entry sessionEntry) error {
 	if err := u.useWorkspace(entry.store, saved.Workspace); err != nil {
 		return err
 	}
-	u.session = saved
+	u.session, u.contextTokens = saved, saved.Context
+	u.showConversation()
+	u.notice(fmt.Sprintf("Retomada: %s · %s", shortSessionTitle(saved.Title), saved.Workspace))
+	if saved.Pending {
+		u.notice("Quedó un turno sin terminar. Usa /continue o da nuevas instrucciones.")
+	}
+	return nil
+}
+
+func (u *ui) showConversation() {
 	u.screen.clear()
 	u.print(u.welcome)
-	u.notice(fmt.Sprintf("Retomada: %s · %s", shortSessionTitle(saved.Title), saved.Workspace))
-	messages := saved.Messages
+	messages := u.session.Messages
 	if hidden := len(messages) - 30; hidden > 0 {
 		u.notice(fmt.Sprintf("(%d mensajes anteriores sin mostrar)", hidden))
 		messages = messages[hidden:]
 	}
-	for _, entry := range messages {
+	first := len(u.session.Messages) - len(messages)
+	for i, entry := range messages {
 		switch entry.Role {
 		case "user":
-			u.printUser(clipLines(entry.Content, 12))
+			text := clipLines(entry.Content, 12)
+			for _, point := range u.session.Checkpoints {
+				if point.Messages == first+i {
+					text = point.Prompt
+				}
+			}
+			u.printUser(text)
 		case "assistant":
 			if strings.TrimSpace(entry.Content) != "" {
 				u.print(func() string { return "\n" + hang("● ", u.md.render(entry.Content, u.width-4), u.width) })
@@ -952,10 +1144,6 @@ func (u *ui) resume(entry sessionEntry) error {
 			}
 		}
 	}
-	if saved.Pending {
-		u.notice("Quedó un turno sin terminar. Usa /continue o da nuevas instrucciones.")
-	}
-	return nil
 }
 
 // ---- Vista ----
@@ -1001,7 +1189,14 @@ func (u *ui) View() string {
 func (u *ui) activityView() []string {
 	var rows []string
 	if u.working && u.asking == nil {
-		rows = append(rows, "", u.workingLine())
+		rows = append(rows, "")
+		if u.thought != "" {
+			lines := strings.Split(hang("  ", terminalText(strings.TrimSpace(u.thought[max(0, len(u.thought)-2000):])), u.width-1), "\n")
+			for _, line := range lines[max(0, len(lines)-3):] {
+				rows = append(rows, styleDim.Italic(true).Render(line))
+			}
+		}
+		rows = append(rows, u.workingLine())
 	} else if len(u.todoList) > 0 {
 		rows = append(rows, "")
 	}
@@ -1025,6 +1220,9 @@ func (u *ui) workingLine() string {
 	frames := []string{"∙", "•", "●", "•"}
 	elapsed := time.Since(u.started)
 	label := workingWords[int(elapsed.Seconds())/8%len(workingWords)]
+	if u.thought != "" {
+		label = "Pensando"
+	}
 	if u.status != "" {
 		label = terminalText(u.status)
 	}
@@ -1124,8 +1322,11 @@ func (u *ui) footer() string {
 		left = styleWarn.Render("  " + terminalText(u.hint))
 	}
 	right := u.model
-	if u.tokens >= 1000 {
-		right += fmt.Sprintf(" · %dk tokens", u.tokens/1000)
+	if u.agent.effort != "off" {
+		right += " " + u.agent.effort
+	}
+	if u.contextTokens >= 1000 {
+		right += fmt.Sprintf(" · %dk tokens", u.contextTokens/1000)
 	}
 	right = styleDim.Render(terminalText(right))
 	if gap := u.width - 1 - ansi.StringWidth(left) - ansi.StringWidth(right); gap > 0 {

@@ -20,13 +20,16 @@ type sessionStore struct {
 }
 
 type savedSession struct {
-	ID        string      `json:"id"`
-	Title     string      `json:"title,omitempty"`
-	Workspace string      `json:"workspace,omitempty"`
-	Agent     bool        `json:"agent"`
-	Messages  []message   `json:"messages"`
-	Pending   bool        `json:"pending,omitempty"`
-	Memory    agentMemory `json:"memory,omitzero"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title,omitempty"`
+	Workspace   string       `json:"workspace,omitempty"`
+	Agent       bool         `json:"agent"`
+	Messages    []message    `json:"messages"`
+	Pending     bool         `json:"pending,omitempty"`
+	Memory      agentMemory  `json:"memory,omitzero"`
+	Usage       usageTotals  `json:"usage,omitzero"`
+	Context     int          `json:"context,omitempty"` // tokens de la última respuesta
+	Checkpoints []checkpoint `json:"checkpoints,omitempty"`
 }
 
 func openSessionStore() (sessionStore, error) {
@@ -228,6 +231,18 @@ func (s sessionStore) entries() ([]sessionEntry, error) {
 	return entries, nil
 }
 
+// latest busca la conversación más reciente de este directorio.
+func (s sessionStore) latest() (sessionEntry, error) {
+	entries, err := s.appendEntries(nil)
+	if err != nil {
+		return sessionEntry{}, err
+	}
+	if len(entries) == 0 {
+		return sessionEntry{}, errors.New("no hay conversaciones guardadas en este directorio")
+	}
+	return slices.MaxFunc(entries, func(a, b sessionEntry) int { return a.modified.Compare(b.modified) }), nil
+}
+
 func (s sessionStore) appendEntries(entries []sessionEntry) ([]sessionEntry, error) {
 	files, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -283,7 +298,12 @@ func (s sessionStore) delete(id string) error {
 	if !validSessionID(id) {
 		return errors.New("identificador de sesión no válido")
 	}
-	if err := s.withWriteLock(func() error { return os.Remove(filepath.Join(s.dir, id+".json")) }); err != nil {
+	if err := s.withWriteLock(func() error {
+		if err := os.Remove(filepath.Join(s.dir, id+".json")); err != nil {
+			return err
+		}
+		return os.RemoveAll(s.backupDir(id))
+	}); err != nil {
 		return fmt.Errorf("no se pudo eliminar la conversación: %w", err)
 	}
 	return nil

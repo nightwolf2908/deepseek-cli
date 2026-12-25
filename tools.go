@@ -147,6 +147,9 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		act.title = verb + "(" + strings.Join(names, ", ") + ")"
 		act.detail = strings.Join(details, "\n")
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
+			if err := a.beforeEdit(planned); err != nil {
+				return toolResult{}, err
+			}
 			if err := applyPlan(ctx, planned); err != nil {
 				return toolResult{}, err
 			}
@@ -222,6 +225,10 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		act := action{kind: actionWeb, title: fmt.Sprintf("Web(%q)", args.Query), rule: "WebSearch", ruleText: "las búsquedas web"}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
 			text, err := searchWeb(ctx, client, key, args.Query)
+			if err == nil {
+				a.totals.Searches++
+				a.totals.USD += searchPrice
+			}
 			return toolResult{text: text, summary: fmt.Sprintf("%d resultados", strings.Count(text, "\nURL: "))}, err
 		}}, nil
 
@@ -242,7 +249,11 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		}
 		act := action{kind: actionEdit, title: "PDF(" + shown + ")", detail: terminalText(args.Text), guarded: guarded}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
-			return toolResult{text: "Created " + shown, summary: "PDF creado"}, applyPlan(ctx, []plannedEdit{change})
+			planned := []plannedEdit{change}
+			if err := a.beforeEdit(planned); err != nil {
+				return toolResult{}, err
+			}
+			return toolResult{text: "Created " + shown, summary: "PDF creado"}, applyPlan(ctx, planned)
 		}}, nil
 
 	case "ExitPlanMode":

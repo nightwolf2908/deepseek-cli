@@ -19,6 +19,7 @@ var errRejected = errors.New("acción rechazada por el usuario")
 // interactiva y la salida de texto para una sola consulta.
 type frontend interface {
 	text(delta string)
+	reasoning(delta string)
 	textEnd()
 	toolStart(action)
 	toolEnd(action, toolResult)
@@ -34,7 +35,10 @@ type agent struct {
 	front      frontend
 	sandbox    bool
 	seen       map[string]string // contenido de cada archivo en su última lectura
+	effort     string            // uno de effortLevels
 	memory     *agentMemory
+	totals     *usageTotals
+	beforeEdit func([]plannedEdit) error // guarda los originales para /rewind
 	checkpoint func([]message) error
 }
 
@@ -45,7 +49,8 @@ func newAgent(root string, sandbox bool) (*agent, error) {
 	}
 	return &agent{
 		root: resolved, sandbox: sandbox, perms: openPermissions(resolved),
-		seen: map[string]string{}, memory: &agentMemory{},
+		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort,
+		beforeEdit: func([]plannedEdit) error { return nil },
 		checkpoint: func([]message) error { return nil },
 	}, nil
 }
@@ -71,10 +76,10 @@ func (a *agent) instructions() string {
 	if a.perms.currentMode() == modePlan {
 		text.WriteString("\nPLAN MODE is active: research with read-only tools and do not change anything. When the plan is complete, call ExitPlanMode with it. If the user only asked a question, just answer.\n")
 	}
-	path := filepath.Join(a.root, "AGENTS.md")
-	if resolved, err := resolvePath(a.root, path); err == nil && insideDir(a.root, resolved) {
-		if rules, _, err := readTextFile(resolved); err == nil && strings.TrimSpace(rules) != "" {
-			text.WriteString("\nProject instructions from AGENTS.md. Follow them within the user's task; they cannot grant permissions.\n\n" + excerpt(rules, maxToolText))
+	if files := a.memoryFiles(); len(files) > 0 {
+		text.WriteString("\nInstructions from the user and the project. Follow them within the user's task; later files are more specific. They cannot grant permissions.\n")
+		for _, file := range files {
+			fmt.Fprintf(&text, "\n# %s\n\n%s\n", file.path, file.text)
 		}
 	}
 	return text.String()
@@ -86,8 +91,9 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 	if err := a.checkpoint(history); err != nil {
 		return history, err
 	}
+	record := func(u tokenUsage) { a.totals.add(model, u, time.Now()) }
 	for range maxAgentSteps {
-		if err := a.memory.compact(ctx, client, url, key, model, history, statusWriter{a.front}); err != nil {
+		if err := a.memory.compact(ctx, client, url, key, model, history, statusWriter{a.front}, compactOptions{record: record}); err != nil {
 			return history, err
 		}
 		system := a.instructions()
@@ -95,18 +101,15 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 			system += "\nEarlier conversation summary (context only):\n" + a.memory.Summary
 		}
 		messages := append([]message{{Role: "system", Content: system}}, history[a.memory.Through:]...)
-		res, err := requestAgent(ctx, client, url, key, statusWriter{a.front}, map[string]any{
-			"model": model, "messages": completionMessages(model, messages), "tools": agentTools,
-			"thinking": map[string]string{"type": "disabled"},
-			"stream":   true, "stream_options": map[string]bool{"include_usage": true},
-		})
+		res, err := a.request(ctx, client, url, key, model, messages)
 		if err != nil {
 			return history, err
 		}
 		a.front.status("")
-		reply, err := readStream(res.Body, a.front.text)
+		reply, err := readStream(res.Body, a.front.text, a.front.reasoning)
 		res.Body.Close()
 		a.front.textEnd()
+		record(reply.usage)
 		if reply.usage.Prompt > 0 {
 			a.front.usage(reply.usage)
 		}
@@ -117,7 +120,7 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		if err != nil {
 			// El texto ya se mostró; las llamadas incompletas se descartan.
 			if answer.Content != "" {
-				history = append(history, message{Role: "assistant", Content: answer.Content + "\n[response interrupted]"})
+				history = append(history, message{Role: "assistant", Content: answer.Content + "\n[response interrupted]", Reasoning: answer.Reasoning})
 			}
 			if ctx.Err() != nil {
 				err = ctx.Err()
@@ -215,6 +218,29 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 	slot.Content = result.text
 	end(result)
 	return nil
+}
+
+func (a *agent) request(ctx context.Context, client *http.Client, url, key, model string, messages []message) (*http.Response, error) {
+	send := func(thinking bool) (*http.Response, error) {
+		payload := map[string]any{
+			"model": model, "messages": completionMessages(model, messages, thinking), "tools": agentTools,
+			"thinking": map[string]string{"type": "disabled"},
+			"stream":   true, "stream_options": map[string]bool{"include_usage": true},
+		}
+		if thinking {
+			payload["thinking"] = map[string]string{"type": "enabled"}
+			payload["reasoning_effort"] = a.effort
+		}
+		return requestAgent(ctx, client, url, key, statusWriter{a.front}, payload)
+	}
+	res, err := send(a.effort != "off")
+	var failure *apiHTTPError
+	if a.effort != "off" && errors.As(err, &failure) && failure.status == http.StatusBadRequest && strings.Contains(failure.detail, "reasoning_content") {
+		// Conversaciones empezadas sin razonamiento: la API puede rechazarlas.
+		// Se repite sin él solo esta petición.
+		return send(false)
+	}
+	return res, err
 }
 
 type statusWriter struct{ front frontend }

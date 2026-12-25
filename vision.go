@@ -5,6 +5,7 @@ type completionMessage struct {
 	Content    any        `json:"content"`
 	ToolCalls  []toolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Reasoning  *string    `json:"reasoning_content,omitempty"`
 }
 
 type imageURL struct {
@@ -17,7 +18,9 @@ type contentPart struct {
 	ImageURL *imageURL `json:"image_url,omitempty"`
 }
 
-func completionMessages(model string, history []message) []completionMessage {
+// completionMessages prepara el historial para la API. Con razonamiento activo
+// y herramientas, DeepSeek exige recibir el razonamiento de cada respuesta.
+func completionMessages(model string, history []message, thinking bool) []completionMessage {
 	// Leave room for text and tool data within DeepSeek's 48 MiB request limit.
 	budget := 43 << 20
 	vision := supportsImages(model)
@@ -39,6 +42,9 @@ func completionMessages(model string, history []message) []completionMessage {
 		messages[i] = completionMessage{
 			Role: entry.Role, Content: content,
 			ToolCalls: entry.ToolCalls, ToolCallID: entry.ToolCallID,
+		}
+		if thinking && entry.Role == "assistant" {
+			messages[i].Reasoning = &history[i].Reasoning
 		}
 	}
 	return messages

@@ -29,6 +29,7 @@ func (f *plainFrontend) textEnd() {
 }
 
 func (f *plainFrontend) todos([]todoItem) {}
+func (f *plainFrontend) reasoning(string) {}
 func (f *plainFrontend) usage(tokenUsage) {}
 
 func (f *plainFrontend) status(text string) {

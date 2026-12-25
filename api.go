@@ -17,6 +17,11 @@ const defaultEndpoint = "https://api.deepseek.com/chat/completions"
 
 var deepSeekModels = []string{"deepseek-flash", "deepseek-v4-pro"}
 
+// Niveles de razonamiento. Los tres últimos son los que admite la API.
+var effortLevels = []string{"off", "low", "high", "max"}
+
+const defaultEffort = "high"
+
 // chatEndpoint permite usar un servidor compatible, por ejemplo en las pruebas.
 func chatEndpoint() string {
 	if base := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/"); base != "" {
@@ -39,6 +44,7 @@ type toolCall struct {
 type message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
+	Reasoning  string     `json:"reasoning_content,omitempty"`
 	Image      string     `json:"image,omitempty"`
 	ToolCalls  []toolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
@@ -47,6 +53,7 @@ type message struct {
 type tokenUsage struct {
 	Prompt     int `json:"prompt_tokens"`
 	Completion int `json:"completion_tokens"`
+	CacheHit   int `json:"prompt_cache_hit_tokens"`
 }
 
 type apiHTTPError struct {
@@ -99,13 +106,13 @@ type streamedReply struct {
 
 // readStream reconstruye un mensaje a partir de eventos SSE. Si la conexión se
 // corta, devuelve también lo recibido hasta ese momento.
-func readStream(input io.Reader, onText func(string)) (streamedReply, error) {
+func readStream(input io.Reader, onText, onReasoning func(string)) (streamedReply, error) {
 	reply := streamedReply{message: message{Role: "assistant"}}
-	var text strings.Builder
+	var text, reasoning strings.Builder
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64<<10), 8<<20)
 	finish := func(err error) (streamedReply, error) {
-		reply.message.Content = text.String()
+		reply.message.Content, reply.message.Reasoning = text.String(), reasoning.String()
 		return reply, err
 	}
 	for scanner.Scan() {
@@ -127,6 +134,7 @@ func readStream(input io.Reader, onText func(string)) (streamedReply, error) {
 				Finish string `json:"finish_reason"`
 				Delta  struct {
 					Content   string `json:"content"`
+					Reasoning string `json:"reasoning_content"`
 					ToolCalls []struct {
 						Index int `json:"index"`
 						toolCall
@@ -149,6 +157,10 @@ func readStream(input io.Reader, onText func(string)) (streamedReply, error) {
 		choice := chunk.Choices[0]
 		if choice.Finish != "" {
 			reply.finish = choice.Finish
+		}
+		if choice.Delta.Reasoning != "" {
+			reasoning.WriteString(choice.Delta.Reasoning)
+			onReasoning(choice.Delta.Reasoning)
 		}
 		if choice.Delta.Content != "" {
 			text.WriteString(choice.Delta.Content)

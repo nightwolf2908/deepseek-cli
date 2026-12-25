@@ -23,6 +23,7 @@ type fakeFrontend struct {
 }
 
 func (f *fakeFrontend) text(s string)                  { f.output.WriteString(s) }
+func (f *fakeFrontend) reasoning(string)               {}
 func (f *fakeFrontend) textEnd()                       {}
 func (f *fakeFrontend) toolStart(action)               {}
 func (f *fakeFrontend) toolEnd(_ action, r toolResult) { f.results = append(f.results, r) }

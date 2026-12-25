@@ -26,6 +26,7 @@ La primera vez, el programa te pide la clave sin mostrarla y la guarda con permi
 
 ```bash
 deepseek
+deepseek --continue
 deepseek -mode plan
 deepseek -model deepseek-v4-pro "Explica este error"
 cat build.log | deepseek "Resume los errores"
@@ -36,6 +37,9 @@ Con una consulta o una tubería, la respuesta va a la salida estándar y la acti
 | Opción | Acción |
 | --- | --- |
 | `-model` | Modelo: `deepseek-flash` (predeterminado) o `deepseek-v4-pro`. |
+| `-continue`, `-c` | Retoma la última conversación del directorio. También con una consulta. |
+| `-resume`, `-r` | Abre el menú de conversaciones guardadas. |
+| `-effort` | Razonamiento: `off`, `low`, `high` (predeterminado) o `max`. Más razonamiento tarda y cuesta más. |
 | `-mode` | Permisos al empezar: `normal`, `aceptar-ediciones`, `plan` o `auto`. |
 | `-sandbox` | Ejecuta los comandos con Bubblewrap: sin red y con escritura solo en el proyecto. |
 
@@ -64,7 +68,7 @@ Los mensajes, los archivos leídos y los resultados de los comandos se envían a
 | --- | --- |
 | `Enter` | Envía. Si está trabajando, el mensaje queda en espera. |
 | `Ctrl+J`, `Alt+Enter` o `\` y `Enter` | Nueva línea. |
-| `Esc` | Interrumpe el turno. Dos veces en reposo borra el texto. |
+| `Esc` | Interrumpe el turno. Dos veces en reposo borra el texto o, si está vacío, abre `/rewind`. |
 | `↑ / ↓` | Recorre los mensajes anteriores. |
 | `@archivo` | Menciona un archivo del proyecto. |
 | `!comando` | Ejecuta un comando tú mismo. El agente ve el resultado en el siguiente mensaje. |
@@ -79,12 +83,33 @@ Los mensajes, los archivos leídos y los resultados de los comandos se envían a
 | --- | --- |
 | `/help` | Muestra los comandos y atajos. |
 | `/model` | Cambia el modelo. |
+| `/effort` | Ajusta el razonamiento. |
+| `/rewind` | Vuelve a un mensaje anterior y restaura la conversación, los archivos o ambos. |
+| `/compact [qué conservar]` | Resume la conversación para liberar contexto. |
+| `/context` | Muestra cuánto contexto se usa y en qué. |
+| `/cost` | Muestra los tokens y el costo estimado. |
+| `/init` | Analiza el proyecto y crea `DEEPSEEK.md`. |
 | `/new` | Empieza una conversación nueva. |
 | `/sessions` | Retoma o elimina conversaciones de todos los directorios. |
 | `/continue` | Sigue con un turno sin terminar. |
 | `/exit` | Cierra el programa. |
 
-El agente sigue las instrucciones del `AGENTS.md` del proyecto. Las conversaciones se guardan en `~/.config/deepseek-cli/sessions/`.
+Las conversaciones se guardan en `~/.config/deepseek-cli/sessions/`.
+
+### Volver atrás
+
+`/rewind` restaura los archivos que cambió el agente con sus herramientas de edición. **No deshace lo que hicieron los comandos** (`rm`, `git`, instaladores…) y no toca un archivo que cambió después por otra vía. Los originales se guardan junto a la conversación y se borran con ella. No sustituye a Git.
+
+### Costo
+
+`/cost` es una estimación con los precios publicados en diciembre de 2026, incluida la tarifa doble en hora punta. La cifra oficial está en tu cuenta de DeepSeek.
+
+## Memoria del proyecto
+
+El agente lee estas instrucciones al trabajar, de lo general a lo específico:
+
+1. `~/.config/deepseek-cli/DEEPSEEK.md`, para todos tus proyectos.
+2. `AGENTS.md` y `DEEPSEEK.md`, desde la raíz del repositorio hasta el directorio actual.
 
 ## Desarrollo
 

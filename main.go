@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func readAPIKey() (string, error) {
 	if key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); key != "" {
@@ -80,6 +81,12 @@ func run() error {
 	model := flag.String("model", deepSeekModels[0], "modelo de DeepSeek")
 	modeName := flag.String("mode", "normal", "permisos: "+strings.Join(modeNames[:], ", "))
 	sandbox := flag.Bool("sandbox", false, "ejecuta los comandos con Bubblewrap, sin red")
+	effort := flag.String("effort", defaultEffort, "razonamiento: "+strings.Join(effortLevels, ", "))
+	var resumeLast, chooseSession bool
+	flag.BoolVar(&resumeLast, "continue", false, "retoma la última conversación de este directorio")
+	flag.BoolVar(&resumeLast, "c", false, "igual que -continue")
+	flag.BoolVar(&chooseSession, "resume", false, "elige qué conversación retomar")
+	flag.BoolVar(&chooseSession, "r", false, "igual que -resume")
 	showVersion := flag.Bool("version", false, "muestra la versión")
 	flag.Bool("agent", false, "sin efecto: el agente ya es el modo predeterminado")
 	flag.Usage = func() {
@@ -96,6 +103,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if !slices.Contains(effortLevels, *effort) {
+		return fmt.Errorf("nivel de razonamiento desconocido %q; usa %s", *effort, strings.Join(effortLevels, ", "))
+	}
+	if resumeLast && chooseSession {
+		return errors.New("usa -continue o -resume, no los dos")
+	}
 	stdinTTY := term.IsTerminal(int(os.Stdin.Fd()))
 	prompt := strings.Join(flag.Args(), " ")
 	if !stdinTTY {
@@ -108,6 +121,9 @@ func run() error {
 	interactive := stdinTTY && prompt == ""
 	if !interactive && prompt == "" {
 		return errors.New("escribe una consulta o pasa texto por la entrada estándar")
+	}
+	if !interactive && chooseSession {
+		return errors.New("-resume abre un menú; con una consulta usa -continue")
 	}
 	if interactive && !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("la interfaz necesita una terminal; indica una consulta para usar tuberías")
@@ -126,6 +142,13 @@ func run() error {
 		return err
 	}
 	assistant.perms.setMode(mode)
+	assistant.effort = *effort
+	var last sessionEntry
+	if resumeLast {
+		if last, err = store.latest(); err != nil {
+			return err
+		}
+	}
 	client := &http.Client{Timeout: 30 * time.Minute}
 
 	if !interactive {
@@ -137,17 +160,37 @@ func run() error {
 			front.tty = tty
 		}
 		assistant.front = front
-		_, err := assistant.respond(ctx, client, chatEndpoint(), key, *model, []message{{Role: "user", Content: prompt}})
-		return err
+		question := message{Role: "user", Content: prompt}
+		if !resumeLast {
+			_, err := assistant.respond(ctx, client, chatEndpoint(), key, *model, []message{question})
+			return err
+		}
+		session, err := store.load(last.id)
+		if err != nil {
+			return err
+		}
+		assistant.attach(store, &session, prompt)
+		history, err := assistant.respond(ctx, client, chatEndpoint(), key, *model, append(session.Messages, question))
+		session.Messages, session.Pending = history, err != nil && !errors.Is(err, errRejected)
+		return errors.Join(err, store.save(&session))
 	}
 
 	ui := newUI(assistant, store, client, key, *model, lipgloss.HasDarkBackground())
+	switch {
+	case resumeLast:
+		if err := ui.resume(last); err != nil {
+			return err
+		}
+	case chooseSession:
+		ui.showConversation()
+		ui.openSessions()
+	}
 	program := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	ui.send = program.Send
 	_, err = program.Run()
 	ui.shutdown()
 	if err == nil && ui.session.ID != "" {
-		fmt.Println("Conversación guardada. Para retomarla, abre deepseek y usa /sessions.")
+		fmt.Println("Conversación guardada. Para retomarla: deepseek --continue")
 	}
 	return err
 }

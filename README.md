@@ -1,34 +1,143 @@
 # DeepSeek CLI
 
-A coding agent for the terminal, written in Go. It uses your DeepSeek API key and works in the directory where you run it: it reads and edits files, runs commands with your permission and searches the web.
+A coding agent for the terminal, written in Go. Ask for something in your own words and it reads your project, edits files, runs commands with your permission and searches the web. It uses your own DeepSeek API key.
 
 This is an independent project, not affiliated with DeepSeek.
 
 <img width="1366" height="768" alt="DeepSeek CLI running in a terminal" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
 
+## Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Permissions](#permissions)
+- [Shortcuts](#shortcuts) and [commands](#commands)
+- [Custom commands](#custom-commands), [skills](#skills) and [hooks](#hooks)
+- [Subagents](#subagents) and [MCP servers](#mcp-servers)
+- [Settings](#settings) and [project memory](#project-memory)
+- [Development](#development)
+
+## Features
+
+- **You stay in control.** It shows each diff or command and asks first. A plan mode researches without changing anything.
+- **Mistakes can be undone.** `/rewind` goes back to an earlier message and restores the files the agent edited.
+- **Conversations are saved.** Resume them later, or move them to another directory with `/cd`.
+- **It keeps working while you ask.** `/btw` answers a side question without interrupting the main task.
+- **You can extend it** with custom commands, skills, hooks, subagents and MCP servers.
+
 ## Installation
 
-On Linux (x86-64 or ARM64), install [ripgrep](https://github.com/BurntSushi/ripgrep) and run:
+DeepSeek CLI runs on Linux and is installed by building it from its source code. It takes a few minutes and does not need `sudo`, except to install missing packages.
+
+### 1. Install the requirements
+
+| Program | Needed for |
+| --- | --- |
+| [Go](https://go.dev/dl/) 1.26 or later | Building the program |
+| [Git](https://git-scm.com/) | Downloading the code and its updates |
+| [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) | Searching your projects |
+| `bwrap` | Optional: running commands in a sandbox |
+| `pdftotext` | Optional: reading PDF files |
+| `wl-clipboard` (Wayland) or `xclip` (X11) | Optional: copying text and pasting images |
+
+On Arch Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nightwolf2908/deepseek-cli/master/install.sh | sh
+sudo pacman -S --needed go git ripgrep bubblewrap poppler wl-clipboard
 ```
 
-### Build from source
-
-You need Linux, Go 1.26 or later, [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) and a DeepSeek API key. Optional: Bubblewrap (`bwrap`) for `-sandbox`, and poppler (`pdftotext`) to read PDFs.
+On Fedora:
 
 ```bash
-mkdir -p bin "$HOME/.local/bin"
-go build -buildvcs=false -o bin/deepseek .
-install -m 755 bin/deepseek "$HOME/.local/bin/deepseek"
+sudo dnf install golang git ripgrep bubblewrap poppler-utils wl-clipboard
 ```
 
-If your terminal cannot find `deepseek`, add `~/.local/bin` to your `PATH`.
+On Debian or Ubuntu:
+
+```bash
+sudo apt install golang-go git ripgrep bubblewrap poppler-utils wl-clipboard
+```
+
+On X11, replace `wl-clipboard` with `xclip`. Then check your Go version:
+
+```bash
+go version
+```
+
+If it is older than 1.26, which is common on Debian and Ubuntu, follow the [official Go instructions](https://go.dev/doc/install) instead of using the package.
+
+### 2. Download the code
+
+```bash
+git clone https://github.com/nightwolf2908/deepseek-cli.git
+cd deepseek-cli
+```
+
+### 3. Build it
+
+```bash
+go build -o bin/deepseek .
+```
+
+The first time, Go also downloads the libraries it uses. If it finishes without showing errors, the program is in `bin/deepseek`. You can try it before installing it:
+
+```bash
+./bin/deepseek -version
+```
+
+### 4. Install it
+
+Copy it to `~/.local/bin`, a directory for your own programs:
+
+```bash
+install -D -m 755 bin/deepseek ~/.local/bin/deepseek
+```
+
+Now you can run `deepseek` from any directory. If the terminal says that the command was not found, add `~/.local/bin` to your `PATH` with the line for your shell, and open a new terminal:
+
+```bash
+# Bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+
+# Zsh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+
+# Fish
+fish_add_path ~/.local/bin
+```
+
+To check that everything is ready, run:
+
+```bash
+deepseek doctor
+```
+
+Before the first run, it is normal for it to say that there is no API key.
+
+### Updating
+
+From the `deepseek-cli` directory, download the changes, then build and install again:
+
+```bash
+git pull
+go build -o bin/deepseek .
+install -D -m 755 bin/deepseek ~/.local/bin/deepseek
+```
+
+Your key, preferences and conversations are kept.
+
+### Uninstalling
+
+```bash
+rm ~/.local/bin/deepseek
+```
+
+Your key, preferences and conversations stay in `~/.config/deepseek-cli/`. Delete that directory too if you do not want to keep them.
 
 ### First run
 
-Run `deepseek`. It guides you through choosing colors and connecting your account:
+Go to a project and run `deepseek`. It guides you through choosing colors and connecting your account:
 
 1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys). The program can open the page for you.
 2. Paste it. It is checked with DeepSeek, without using tokens, and you are told if the account has no balance.
@@ -38,10 +147,11 @@ The key is saved with `0600` permissions in `~/.config/deepseek-cli/api-key`. Us
 ## Usage
 
 ```bash
-deepseek
-deepseek --continue
-deepseek -mode plan
-deepseek -model deepseek-v4-pro "Explain this error"
+cd my-project
+deepseek                                    # open the interface
+deepseek --continue                         # resume the latest conversation here
+deepseek -mode plan                         # research without changing anything
+deepseek "Explain what this project does"   # answer once and exit
 cat build.log | deepseek "Summarize the errors"
 ```
 
@@ -138,7 +248,7 @@ The answer appears in a panel above the text box and the main task continues. It
 
 ### Checking your setup
 
-`/doctor` checks the version, your account, the settings, MCP servers, the programs it needs, the project and the terminal, and says how to fix what is wrong. It does not change anything or use tokens. It asks GitHub which version is the latest.
+`/doctor` checks the version, your account, the settings, MCP servers, the programs it needs, the project and the terminal, and says how to fix what is wrong. It does not change anything or use tokens. It asks GitHub whether a newer version has been published.
 
 If the interface does not start, run it from your terminal with `deepseek doctor`.
 
@@ -189,14 +299,14 @@ Create `skills/<name>/SKILL.md` in either of the locations above. The descriptio
 
 ```markdown
 ---
-name: release
-description: Steps to publish a new version of this project
+name: database-migration
+description: Steps to change the database schema of this project
 ---
-1. Update the version.
-2. Run the tests.
+1. Create the migration in `migrations/`.
+2. Run it on the test database, and then run the tests.
 ```
 
-This repository includes [`release`](.deepseek/skills/release/SKILL.md). Personal commands and skills take priority over project ones with the same name.
+Personal commands and skills take priority over project ones with the same name.
 
 ## Hooks
 
@@ -305,9 +415,16 @@ The agent reads these instructions, from general to specific:
 
 ## Development
 
+Run the checks before proposing a change:
+
 ```bash
+gofmt -l .
 go vet ./...
 go test -race ./...
 ```
 
-Binaries are not kept in the repository; publish them on GitHub Releases.
+`gofmt` prints nothing when the format is correct. The tests use a simulated server: they need neither an API key nor balance. `go test -race` needs a C compiler, such as `gcc`.
+
+## License
+
+[MIT](LICENSE)

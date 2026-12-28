@@ -112,23 +112,12 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestDoctor(t *testing.T) {
-	status, location := 200, "/r/releases/tag/v99.0.0"
+	status := 200
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/latest" {
-			if r.Header.Get("Authorization") != "" {
-				t.Error("se envió la clave")
-			}
-			w.Header().Set("Location", location)
-			w.WriteHeader(http.StatusFound)
-			return
-		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"is_available":true}`))
 	}))
 	defer api.Close()
-	page := releasesPage
-	releasesPage = api.URL + "/latest"
-	defer func() { releasesPage = page }()
 	t.Setenv("DEEPSEEK_BASE_URL", api.URL)
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	u := testUI(t, 60, 24)
@@ -138,7 +127,7 @@ func TestDoctor(t *testing.T) {
 	d := doctor{api.Client(), "secreta", u.agent, u.store, false, true}
 	report := d.run(t.Context())
 	text := ansi.Strip(report.render(58))
-	if report.count(healthBad) != 0 || !strings.Contains(text, "99.0.0 is available") || !strings.Contains(text, "has balance") || strings.Contains(text, "secreta") {
+	if report.count(healthBad) != 0 || !strings.Contains(text, "Version "+version) || !strings.Contains(text, "has balance") || strings.Contains(text, "secreta") {
 		t.Error(text)
 	}
 	for _, line := range strings.Split(text, "\n") {
@@ -147,27 +136,16 @@ func TestDoctor(t *testing.T) {
 		}
 	}
 	// Clave rechazada, legible por otros, y configuración dañada.
-	status, location = 401, "/"
+	status = 401
 	key, _ := apiKeyPath()
 	_ = os.Chmod(key, 0644)
 	config, _ := settingsPath()
 	_ = os.WriteFile(config, []byte(`{"mode":"raro"}`), 0600)
 	report = d.run(t.Context())
 	text = ansi.Strip(report.render(200))
-	for _, want := range []string{"rejected the saved key", "chmod 600", `unknown mode "raro"`, "could not check for a newer one", "2 problems and"} {
+	for _, want := range []string{"rejected the saved key", "chmod 600", `unknown mode "raro"`, "2 problems and"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("falta %q en:\n%s", want, text)
-		}
-	}
-}
-
-func TestCompareVersions(t *testing.T) {
-	if compareVersions("0.8.0", "0.10.0") >= 0 || compareVersions("1.0.0", "1.0.0") != 0 || compareVersions("1.0.0", "0.9.9") <= 0 {
-		t.Error("orden")
-	}
-	for _, bad := range []string{"", "1.2", "1.2.3-beta", "x"} {
-		if _, ok := parseVersion(bad); ok {
-			t.Error(bad)
 		}
 	}
 }

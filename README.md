@@ -248,7 +248,7 @@ The answer appears in a panel above the text box and the main task continues. It
 
 ### Checking your setup
 
-`/doctor` checks the version, your account, the settings, MCP servers, the programs it needs, the project and the terminal, and says how to fix what is wrong. It does not change anything or use tokens. It asks GitHub whether a newer version has been published.
+`/doctor` checks the version, your account, the settings, MCP servers, the programs it needs, the project and the terminal, and says how to fix what is wrong. It does not change anything or use tokens.
 
 If the interface does not start, run it from your terminal with `deepseek doctor`.
 

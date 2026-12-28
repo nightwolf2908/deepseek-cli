@@ -12,14 +12,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
-
-var releasesPage = "https://github.com/nightwolf2908/deepseek-cli/releases/latest"
 
 type healthLevel int
 
@@ -116,26 +113,12 @@ type doctor struct {
 }
 
 func (d doctor) run(ctx context.Context) healthReport {
-	// La versión y la cuenta usan la red: se consultan a la vez.
-	installation := make(chan healthGroup, 1)
-	go func() { installation <- d.checkInstallation(ctx) }()
-	account := d.checkAccount(ctx)
-	return healthReport{<-installation, account, d.checkSettings(), d.checkTools(), d.checkProject(), checkTerminal()}
+	return healthReport{checkInstallation(), d.checkAccount(ctx), d.checkSettings(), d.checkTools(), d.checkProject(), checkTerminal()}
 }
 
-func (d doctor) checkInstallation(ctx context.Context) healthGroup {
+func checkInstallation() healthGroup {
 	g := healthGroup{name: "Installation"}
-	latest, err := latestVersion(ctx, d.client)
-	switch {
-	case err != nil:
-		g.add(healthNote, "Version "+version+"; could not check for a newer one: "+err.Error(), "")
-	case compareVersions(version, latest) < 0:
-		g.add(healthWarn, "Version "+version+"; "+latest+" is available", "Update with: curl -fsSL https://raw.githubusercontent.com/nightwolf2908/deepseek-cli/master/install.sh | sh")
-	case compareVersions(version, latest) > 0:
-		g.add(healthGood, "Version "+version+", newer than the published one ("+latest+")", "")
-	default:
-		g.add(healthGood, "Version "+version+", up to date", "")
-	}
+	g.add(healthGood, "Version "+version, "")
 	current, err := os.Executable()
 	if err == nil {
 		current, err = filepath.EvalSymlinks(current)
@@ -165,45 +148,6 @@ func (d doctor) checkInstallation(ctx context.Context) healthGroup {
 		g.add(healthGood, "Installed in "+current, "")
 	}
 	return g
-}
-
-// latestVersion lee la redirección de GitHub: no descarga nada ni necesita
-// una cuenta.
-func latestVersion(ctx context.Context, client *http.Client) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodHead, releasesPage, nil)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("User-Agent", "deepseek-cli")
-	direct := *client
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := direct.Do(request)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "", errors.New("GitHub did not answer in time")
-	}
-	if err != nil {
-		return "", err
-	}
-	response.Body.Close()
-	_, tag, ok := strings.Cut(response.Header.Get("Location"), "/tag/v")
-	if _, valid := parseVersion(tag); !ok || !valid {
-		return "", errors.New("GitHub did not report a version")
-	}
-	return tag, nil
-}
-
-func parseVersion(text string) (parts [3]int, ok bool) {
-	var rest string
-	n, _ := fmt.Sscanf(text+" .", "%d.%d.%d %s", &parts[0], &parts[1], &parts[2], &rest)
-	return parts, n == 4 && rest == "."
-}
-
-func compareVersions(a, b string) int {
-	left, _ := parseVersion(a)
-	right, _ := parseVersion(b)
-	return slices.Compare(left[:], right[:])
 }
 
 func (d doctor) checkAccount(ctx context.Context) healthGroup {

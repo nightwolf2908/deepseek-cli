@@ -4,7 +4,12 @@ A coding agent for the terminal, written in Go. Ask for something in your own wo
 
 This is an independent project, not affiliated with DeepSeek or the other providers.
 
-<img width="1366" height="768" alt="DeepSeek CLI running in a terminal" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
+<img width="1366" height="768" alt="Captura desde 2026-12-28 16-10-57" src="https://github.com/user-attachments/assets/0d722f99-257a-4cac-bf2f-8596cee4bd10" />
+<img width="1366" height="768" alt="Captura desde 2026-12-28 16-11-05" src="https://github.com/user-attachments/assets/bb67b6fe-015c-4239-8213-3d9b30f57a27" />
+<img width="1366" height="768" alt="Captura desde 2026-12-28 16-11-11" src="https://github.com/user-attachments/assets/3649be95-57c3-4c06-8706-fe7440767288" />
+<img width="1366" height="768" alt="Captura desde 2026-12-28 16-11-34" src="https://github.com/user-attachments/assets/b5ef45c0-dad8-4b37-9dd8-eaf60d623398" />
+
+
 
 ## Contents
 

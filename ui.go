@@ -33,6 +33,7 @@ var slashCommands = []slashCommand{
 	{"/agents", "List the available subagents"},
 	{"/mcp", "Show and reconnect MCP servers"},
 	{"/new", "Start a new conversation"},
+	{"/cd", "Move this conversation to another directory"},
 	{"/sessions", "Resume or delete saved conversations"},
 	{"/rewind", "Go back to an earlier message and restore files"},
 	{"/btw", "Ask a side question while it keeps working"},
@@ -41,6 +42,8 @@ var slashCommands = []slashCommand{
 	{"/cost", "Show tokens and estimated cost"},
 	{"/init", "Analyze the project and create DEEPSEEK.md"},
 	{"/continue", "Continue an unfinished turn"},
+	{"/buddy", "Hatch a companion; also pet, name, off and on"},
+	{"/doctor", "Check that everything is set up correctly"},
 	{"/login", "Change your DeepSeek API key"},
 	{"/exit", "Quit"},
 }
@@ -194,6 +197,8 @@ type ui struct {
 	side          *btw       // última pregunta aparte
 	sideOpen      bool
 	sideID        int
+	pet           *buddy // nil si aún no ha nacido
+	lastKey       time.Time
 	setup         *setup // bienvenida o cambio de clave; nil si no se muestra
 	status        string
 
@@ -215,6 +220,7 @@ type ui struct {
 	menuIndex  int
 	menuHidden bool
 	files      []string
+	dirs       []menuItem     // sugerencias de /cd
 	custom     []customPrompt // comandos propios y skills, para el menú
 
 	history      []string
@@ -252,10 +258,15 @@ func newUI(a *agent, store sessionStore, client *http.Client, key, model string,
 	a.jobs.onExit = func(j *job) { u.send(jobDoneMsg{j}) }
 	u.useTheme(config.Theme)
 	u.loadHistory()
+	u.lastKey = time.Now()
+	// Si el archivo está dañado, /buddy lo explica.
+	if saved, err := loadBuddy(); err == nil && saved != nil {
+		u.pet = &buddy{buddyData: *saved}
+	}
 	return u
 }
 
-func (u *ui) Init() tea.Cmd { return tea.Batch(textarea.Blink, u.loadFiles()) }
+func (u *ui) Init() tea.Cmd { return tea.Batch(textarea.Blink, u.loadFiles(), u.buddyTick()) }
 
 // shutdown espera a que el turno guarde su estado antes de salir.
 func (u *ui) shutdown() {
@@ -290,8 +301,7 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case tea.WindowSizeMsg:
 		resized := u.width != max(20, msg.Width)
 		u.width, u.height = max(20, msg.Width), max(8, msg.Height)
-		u.input.SetWidth(u.width - 1)
-		u.fitInput()
+		u.fitPrompt()
 		if !u.welcomed {
 			u.welcomed = true
 			if len(u.screen.blocks) == 0 {
@@ -335,7 +345,14 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		u.finishText()
 	case toolStartMsg:
 		u.print(func() string { return "\n" + renderToolStart(action(msg), &u.md, u.width) })
+	case buddyTickMsg:
+		return u.buddyStep()
+	case doctorMsg:
+		return u.showDoctor(msg)
 	case toolEndMsg:
+		if msg.failed {
+			u.react("failed")
+		}
 		u.print(func() string { return u.output(toolResult(msg), 6) })
 	case agentStartMsg:
 		u.agents = append(u.agents, agentRow{id: msg.id, title: msg.title, step: "starting"})
@@ -426,6 +443,7 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case turnDoneMsg:
 		return u.finishTurn(msg)
 	case tea.KeyMsg:
+		u.lastKey = time.Now()
 		if u.setup != nil {
 			return u.setupKey(msg)
 		}
@@ -528,10 +546,14 @@ func (u *ui) finishTurn(msg turnDoneMsg) tea.Cmd {
 	u.session.Pending = msg.err != nil && !errors.Is(msg.err, errRejected)
 	switch {
 	case msg.canceled:
+		u.react("stop")
 		u.styled(styleWarn, "Interrupted. Tell me what to do next, or use /continue.")
 	case errors.Is(msg.err, errRejected):
 		u.styled(styleWarn, "Action rejected. Tell me what to do differently.")
-	case msg.err != nil:
+	case msg.err == nil:
+		u.react("done")
+	default:
+		u.react("error")
 		u.failure(msg.err)
 		var failure *apiHTTPError
 		switch errors.As(msg.err, &failure); {
@@ -659,14 +681,20 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 	case "tab", "enter":
+		text := u.input.Value()
 		if len(menu) > 0 {
 			selected := menu[u.menuIndex]
-			if selected.value == "/btw" {
-				u.setInput("/btw ")
-				u.menuHidden = true
+			if u.completeDirectory(name, selected) {
 				return nil
 			}
-			if strings.HasPrefix(selected.value, "/") {
+			if selected.value == "/btw" || selected.value == "/cd" {
+				u.setInput(selected.value + " ")
+				u.menuHidden = selected.value == "/btw"
+				return nil
+			}
+			if strings.HasPrefix(text, "/cd ") {
+				// Con enter y una ruta válida se envía lo escrito.
+			} else if strings.HasPrefix(selected.value, "/") {
 				u.setInput(selected.value)
 				if name == "tab" {
 					u.menuHidden = true
@@ -680,7 +708,7 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		if name == "tab" {
 			return nil
 		}
-		text := u.input.Value()
+		text = u.input.Value()
 		if strings.HasSuffix(text, `\`) {
 			u.input, _ = u.input.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 			u.insert("\n")
@@ -693,6 +721,8 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		u.addHistory(text)
 		if command, question, _ := strings.Cut(strings.TrimSpace(u.expandPastes(text)), " "); command == "/btw" {
 			return u.askBtw(strings.TrimSpace(question))
+		} else if command == "/buddy" {
+			return u.buddyCommand(strings.TrimSpace(question)) // no toca al agente
 		}
 		if u.working {
 			u.queue = append(u.queue, text)
@@ -739,6 +769,7 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 			u.custom = u.loadCustom()
 		}
 		u.menuIndex, u.menuHidden = 0, false
+		u.refreshDirs()
 	}
 	u.fitInput()
 	return cmd
@@ -782,6 +813,7 @@ func (u *ui) insert(text string) {
 	u.input.InsertString(text)
 	u.input, _ = u.input.Update(nil)
 	u.menuIndex, u.menuHidden = 0, false
+	u.refreshDirs()
 	u.fitInput()
 }
 
@@ -868,6 +900,8 @@ func (u *ui) menu() []menuItem {
 				items = append(items, menuItem{"/" + prompt.name, strings.ReplaceAll(prompt.description, "\n", " ")})
 			}
 		}
+	} else if strings.HasPrefix(text, "/cd ") {
+		items = u.dirs
 	} else if query, ok := u.mention(); ok {
 		query = strings.ToLower(query)
 		var rest []menuItem
@@ -1315,6 +1349,9 @@ func (u *ui) submit(raw string) tea.Cmd {
 	}
 	u.screen.follow = true
 	u.printUser(shown)
+	if u.buddyVisible() && u.pet.hatching == 0 && strings.Contains(strings.ToLower(text), strings.ToLower(u.pet.Name)) {
+		u.pet.say("called")
+	}
 	return u.startTurn(text, shown, image)
 }
 
@@ -1420,6 +1457,12 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 		u.openLogin()
 	case "/btw":
 		return u.askBtw(argument)
+	case "/buddy":
+		return u.buddyCommand(argument)
+	case "/cd":
+		return u.changeDirectory(argument)
+	case "/doctor":
+		return u.examine()
 	case "/hooks":
 		u.report(u.agent.hooks.report())
 	case "/skills":
@@ -1670,15 +1713,15 @@ func (u *ui) bottomView() string {
 		}
 		return strings.Join(append(lines, styleDim.Render(ansi.Truncate("  "+help, u.width-1, "…"))), "\n")
 	}
-	lines := []string{"", rule}
+	lines := []string{"", styleDim.Render(strings.Repeat("─", u.promptWidth()))}
 	if u.image != "" {
 		lines = append(lines, styleMain.Render("  [Image attached]")+styleDim.Render(" backspace to remove it"))
 	}
-	lines = append(lines, u.input.View(), rule)
+	lines = append(lines, u.input.View(), lines[1])
 	if menu := u.menu(); len(menu) > 0 {
-		return strings.Join(append(lines, u.rows(menu, u.menuIndex, limit)...), "\n")
+		return strings.Join(append(u.withBuddy(lines, false), u.rows(menu, u.menuIndex, limit)...), "\n")
 	}
-	return strings.Join(append(lines, u.footer()), "\n")
+	return strings.Join(u.withBuddy(append(lines, u.footer(u.promptWidth())), true), "\n")
 }
 
 func askTitle(a action) string {
@@ -1697,7 +1740,7 @@ func askTitle(a action) string {
 	return "Allow this read?"
 }
 
-func (u *ui) footer() string {
+func (u *ui) footer(width int) string {
 	left := styleDim.Render("  shift+tab to change mode · /help")
 	switch u.agent.perms.currentMode() {
 	case modeAcceptEdits:
@@ -1724,8 +1767,8 @@ func (u *ui) footer() string {
 		right = fmt.Sprintf("%d in background · ", running) + right
 	}
 	right = styleDim.Render(terminalText(right))
-	if gap := u.width - 1 - ansi.StringWidth(left) - ansi.StringWidth(right); gap > 0 {
+	if gap := width - 1 - ansi.StringWidth(left) - ansi.StringWidth(right); gap > 0 {
 		return left + strings.Repeat(" ", gap) + right
 	}
-	return ansi.Truncate(left, u.width-1, "…")
+	return ansi.Truncate(left, width-1, "…")
 }

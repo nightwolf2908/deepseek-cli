@@ -19,7 +19,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.7.0"
+const version = "0.8.0"
 
 func writePrivateFile(dir, path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -41,6 +41,9 @@ func run() error {
 	// Solo estas formas exactas: "mcp" también puede empezar una pregunta.
 	if args := os.Args[1:]; len(args) > 0 && args[0] == "mcp" && (len(args) == 1 || slices.Contains([]string{"add", "list", "remove"}, args[1])) {
 		return runMCPCommand(args[1:], os.Stdout)
+	}
+	if slices.Equal(os.Args[1:], []string{"doctor"}) {
+		return runDoctorCommand(os.Stdout)
 	}
 	config, err := loadSettings()
 	if err != nil {
@@ -69,6 +72,7 @@ func run() error {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: deepseek [options] [prompt]")
 		fmt.Fprintln(flag.CommandLine.Output(), "Without a prompt it opens the interactive interface. It also accepts piped text.")
 		fmt.Fprintln(flag.CommandLine.Output(), "To connect external tools: deepseek mcp add|list|remove")
+		fmt.Fprintln(flag.CommandLine.Output(), "To check your setup: deepseek doctor")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -191,7 +195,11 @@ func run() error {
 	_, err = program.Run()
 	ui.shutdown()
 	if err == nil && ui.session.ID != "" {
-		fmt.Println("Conversation saved. To resume it: deepseek --continue")
+		resume := "deepseek --continue"
+		if dir := ui.agent.root; dir != store.workspace {
+			resume = "cd " + shellQuote(dir) + " && " + resume
+		}
+		fmt.Println("Conversation saved. To resume it: " + resume)
 	}
 	return err
 }

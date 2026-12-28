@@ -106,6 +106,7 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/agents` | List the available subagents. |
 | `/mcp` | Show MCP servers and their tools, and reconnect them. |
 | `/new` | Start a new conversation. |
+| `/cd <path>` | Move this conversation to another directory. |
 | `/sessions` | Resume or delete conversations from any directory. |
 | `/rewind` | Go back to an earlier message and restore the conversation, the files or both. |
 | `/btw <question>` | Ask a side question while it keeps working. |
@@ -114,6 +115,8 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/cost` | Show tokens and estimated cost. |
 | `/init` | Analyze the project and create `DEEPSEEK.md`. |
 | `/continue` | Continue an unfinished turn. |
+| `/buddy` | Hatch a companion that lives next to the text box. |
+| `/doctor` | Check that everything is set up correctly. |
 | `/login` | Change your API key. |
 | `/exit` | Quit. |
 
@@ -128,6 +131,29 @@ While the agent works, `/btw` lets you ask something else without interrupting i
 ```
 
 The answer appears in a panel above the text box and the main task continues. It knows the conversation up to that moment, but it cannot use tools or change anything, and it is not added to the conversation. Close it with `Esc`; `/btw` without a question shows the last answer again. It uses tokens, which `/cost` includes.
+
+### Changing directory
+
+`/cd ../other-project` continues the same conversation in another directory. `Tab` completes the path, and `/cd` alone shows the current one. The agent then uses the instructions, commands and saved permissions of the new project, and the permission mode goes back to normal. From then on, the conversation is resumed from that directory.
+
+### Checking your setup
+
+`/doctor` checks the version, your account, the settings, MCP servers, the programs it needs, the project and the terminal, and says how to fix what is wrong. It does not change anything or use tokens. It asks GitHub which version is the latest.
+
+If the interface does not start, run it from your terminal with `deepseek doctor`.
+
+### Your buddy
+
+`/buddy` hatches a small sea creature that keeps you company and sometimes comments on how things are going. Its species, rarity and character are random.
+
+| Command | What it does |
+| --- | --- |
+| `/buddy` | Hatch it or show its card. |
+| `/buddy pet` | Pet it. |
+| `/buddy name <name>` | Rename it. |
+| `/buddy off`, `/buddy on` | Hide it or bring it back. |
+
+Its lines are built into the program: it uses no tokens and sends nothing. It is saved in `~/.config/deepseek-cli/buddy.json`.
 
 ### Going back
 

@@ -394,11 +394,7 @@ func (s *mcpServer) transport() (mcp.Transport, *exec.Cmd, *lockedOutput, error)
 		args[i] = expand(arg)
 	}
 	cmd := exec.Command(expand(s.config.Command), args...)
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "DEEPSEEK_API_KEY=") {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
+	cmd.Env = childEnviron()
 	for name, value := range s.config.Env {
 		cmd.Env = append(cmd.Env, name+"="+expand(value))
 	}
@@ -530,7 +526,7 @@ func (a *agent) prepareMCP(call toolCall) (preparedTool, error) {
 		act.detail = terminalText(strings.TrimSpace(detail.String()))
 	}
 	return preparedTool{act, func(ctx context.Context) (toolResult, error) {
-		return server.call(ctx, tool, arguments, supportsImages(a.model))
+		return server.call(ctx, tool, arguments, a.api.info(a.model).vision)
 	}}, nil
 }
 

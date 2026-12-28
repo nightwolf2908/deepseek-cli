@@ -1,8 +1,8 @@
 # DeepSeek CLI
 
-A coding agent for the terminal, written in Go. Ask for something in your own words and it reads your project, edits files, runs commands with your permission and searches the web. It uses your own DeepSeek API key.
+A coding agent for the terminal, written in Go. Ask for something in your own words and it reads your project, edits files, runs commands with your permission and searches the web. It works with DeepSeek, Kimi and Qwen, using your own API key, and with models on your own computer through Ollama.
 
-This is an independent project, not affiliated with DeepSeek.
+This is an independent project, not affiliated with DeepSeek or the other providers.
 
 <img width="1366" height="768" alt="DeepSeek CLI running in a terminal" src="https://github.com/user-attachments/assets/22c270bc-5c49-40a3-9764-5dd74ec5a998" />
 
@@ -10,6 +10,7 @@ This is an independent project, not affiliated with DeepSeek.
 
 - [Features](#features)
 - [Installation](#installation)
+- [Model providers](#model-providers)
 - [Usage](#usage)
 - [Permissions](#permissions)
 - [Shortcuts](#shortcuts) and [commands](#commands)
@@ -20,6 +21,7 @@ This is an independent project, not affiliated with DeepSeek.
 
 ## Features
 
+- **You choose the model.** DeepSeek, Kimi, Qwen, Ollama or any OpenAI-compatible server, and you can switch in the middle of a conversation.
 - **You stay in control.** It shows each diff or command and asks first. A plan mode researches without changing anything.
 - **Mistakes can be undone.** `/rewind` goes back to an earlier message and restores the files the agent edited.
 - **Conversations are saved.** Resume them later, or move them to another directory with `/cd`.
@@ -137,12 +139,46 @@ Your key, preferences and conversations stay in `~/.config/deepseek-cli/`. Delet
 
 ### First run
 
-Go to a project and run `deepseek`. It guides you through choosing colors and connecting your account:
+Go to a project and run `deepseek`. It guides you through choosing colors and who runs the model:
 
-1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys). The program can open the page for you.
-2. Paste it. It is checked with DeepSeek, without using tokens, and you are told if the account has no balance.
+- **DeepSeek, Kimi or Qwen:** create an API key on the page it shows, and paste it. The key is checked without using tokens.
+- **Ollama:** choose one of the models you have installed. It needs no key.
+- **Other server:** type its address and choose a model.
 
-The key is saved with `0600` permissions in `~/.config/deepseek-cli/api-key`. Use `/login` to change it. You can also set `DEEPSEEK_API_KEY`, which has priority.
+## Model providers
+
+| Provider | Models | Create a key | Environment variable |
+| --- | --- | --- | --- |
+| DeepSeek | `deepseek-flash`, `deepseek-v4-pro` | [platform.deepseek.com](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` |
+| Kimi | `kimi-k3.2-flash`, `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` | [platform.kimi.ai](https://platform.kimi.ai/console/api-keys) | `MOONSHOT_API_KEY` |
+| Qwen | `qwen3.7-plus`, `qwen4-max`, `qwen3.8-flash` | [Alibaba Cloud Model Studio](https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key) | `DASHSCOPE_API_KEY` |
+| Ollama | The ones you install | Not needed | |
+| Other server | The ones it offers | Only if the server asks for one | |
+
+Switch with `/provider`, and choose a model with `/model`. Each provider keeps its own key and remembers its last model, and the conversation continues where it was. To use one only once: `deepseek -provider kimi "Explain this error"`.
+
+Keys are saved with `0600` permissions in `~/.config/deepseek-cli/`. Use `/login` to change the current one. The environment variables have priority.
+
+Some things depend on the provider:
+
+- **Web search and page reading** are a DeepSeek service, so the agent only has them with DeepSeek.
+- **Reasoning** has different levels in each model. Kimi always reasons, and Qwen only turns it on or off. The closest level is used.
+- **Kimi and Qwen keys** belong to a region. The program finds out which one by trying the provider's own addresses.
+- **Qwen Coding Plan and Token Plan keys** (`sk-sp-…`) use other addresses and are not supported yet.
+
+### Ollama
+
+1. Install [Ollama](https://ollama.com/download) and check that it is running.
+2. Install a model that can use tools: `ollama pull qwen3:8b`.
+3. In DeepSeek CLI, choose Ollama with `/provider`.
+
+With local models, your messages and files stay on your computer. Small models make more mistakes than the ones above, and they are slow without a good graphics card. Models marked as "chat only" cannot read or edit files.
+
+The program asks Ollama for a context of 32,768 tokens. More context remembers more, but needs more memory. Change it with `localContext` in the [settings](#settings). To use Ollama on another computer, set `OLLAMA_HOST`.
+
+### Other servers
+
+Choose "Other server" for LM Studio, llama.cpp, vLLM or any other server compatible with the OpenAI API, and type its address, such as `http://localhost:1234/v1`. Load the model with at least the context set in `localContext`. Images are not supported with these servers.
 
 ## Usage
 
@@ -159,10 +195,11 @@ With a prompt or a pipe, the answer goes to standard output and tool activity go
 
 | Option | What it does |
 | --- | --- |
-| `-model` | Model: `deepseek-flash` (default) or `deepseek-v4-pro`. |
+| `-provider` | `deepseek` (default), `kimi`, `qwen`, `ollama` or `custom`. |
+| `-model` | Model of that provider, such as `deepseek-v4-pro`. |
 | `-continue`, `-c` | Resume the latest conversation in this directory. Also works with a prompt. |
 | `-resume`, `-r` | Open the menu of saved conversations. |
-| `-effort` | Reasoning: `off`, `low`, `high` (default) or `max`. More reasoning is slower and costs more. |
+| `-effort` | Reasoning: `off`, `low`, `high` (default) or `max`, if the model supports it. More reasoning is slower and costs more. |
 | `-mode` | Starting permissions: `normal`, `accept-edits`, `plan` or `auto`. |
 | `-sandbox` | Run commands with Bubblewrap: no network, and only the project is writable. |
 
@@ -183,7 +220,7 @@ Commands run **on your real system**, with network access and access to your fil
 - Editing sensitive paths (`.env`, `.git`, `.ssh`…) or paths outside the project always asks, even in auto mode. Reading them asks too, unless you choose not to be asked again. These protections do not limit what a command you approved can do.
 - "Don't ask again" saves the permission for that project in `~/.config/deepseek-cli/permissions.json`. Use `/permissions` to remove it.
 
-Messages, files that are read and command results are sent to the DeepSeek API. Web searches and page reads go through DeepSeek's servers and may be charged per request. [Search & Fetch documentation](https://api-docs.deepseek.com/guides/search/)
+Messages, files that are read and command results are sent to the provider you chose. With a local Ollama model, they stay on your computer. Web searches and page reads go through DeepSeek's servers and may be charged per request. [Search & Fetch documentation](https://api-docs.deepseek.com/guides/search/)
 
 ## Shortcuts
 
@@ -196,7 +233,7 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `@file` | Mention a project file. |
 | `!command` | Run a command yourself. The agent sees the result with your next message. |
 | `Ctrl+O` | Show or hide full tool output and reasoning. |
-| `Ctrl+V` | Paste an image with `deepseek-flash`. Uses `wl-paste` or `xclip`. |
+| `Ctrl+V` | Paste an image, if the model supports them. Uses `wl-paste` or `xclip`. |
 | Wheel, `PgUp / PgDn` | Scroll the conversation. `Ctrl+End` goes to the end. |
 | Drag with the mouse | Select and copy text. Uses `wl-copy` or `xclip`. |
 | `Ctrl+C` twice | Quit. |
@@ -206,6 +243,7 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | Command | What it does |
 | --- | --- |
 | `/help` | Show commands and shortcuts. |
+| `/provider` | Switch between DeepSeek, Kimi, Qwen, Ollama and other servers. |
 | `/model` | Change the model. |
 | `/effort` | Set the reasoning effort. |
 | `/config` | Set the model, reasoning, mode, theme, language and sandbox. |
@@ -227,7 +265,7 @@ Messages, files that are read and command results are sent to the DeepSeek API. 
 | `/continue` | Continue an unfinished turn. |
 | `/buddy` | Hatch a companion that lives next to the text box. |
 | `/doctor` | Check that everything is set up correctly. |
-| `/login` | Change your API key. |
+| `/login` | Change the API key of the current provider. |
 | `/exit` | Quit. |
 
 Conversations are saved in `~/.config/deepseek-cli/sessions/`.
@@ -271,7 +309,7 @@ Its lines are built into the program: it uses no tokens and sends nothing. It is
 
 ### Cost
 
-`/cost` is an estimate based on the prices published in December 2026, including the double rate at peak hours. The official figure is in your DeepSeek account.
+`/cost` is an estimate based on the prices published in December 2026, including DeepSeek's double rate at peak hours. For Qwen it uses the Singapore prices without the cache discount, so the real cost can be lower. Local models are free. The official figure is in your account with each provider.
 
 ## Custom commands
 
@@ -347,7 +385,7 @@ You can ask for them: "use two subagents to compare these modules". They follow 
 
 | Type | What it does |
 | --- | --- |
-| `explore` | Read-only research with `deepseek-flash`. |
+| `explore` | Read-only research with the provider's cheapest model. |
 | `general` | Any task, including edits and commands. |
 
 Add your own in `agents/<name>.md`, in the same locations as custom commands. `tools` and `model` are optional:
@@ -379,7 +417,7 @@ deepseek mcp list
 deepseek mcp remove playwright
 ```
 
-- **Add only servers you trust.** They run on your real system, even with `-sandbox`, and their results are sent to DeepSeek.
+- **Add only servers you trust.** They run on your real system, even with `-sandbox`, and their results are sent to the provider you chose.
 - Each tool asks for permission, except in auto mode or after "Don't ask again". Plan mode only allows tools that the server declares as read-only, and still asks.
 - Servers are saved under `mcpServers` in `~/.config/deepseek-cli/settings.json`, in the format other MCP clients use. Projects cannot add servers.
 - Write `${NAME}` to read a secret from your environment instead of saving it in the file.
@@ -395,12 +433,14 @@ The agent can leave servers and long processes running while it keeps working. I
 
 ```json
 {
+  "provider": "deepseek",
   "model": "deepseek-flash",
   "effort": "high",
   "mode": "normal",
   "theme": "auto",
   "language": "auto",
-  "sandbox": false
+  "sandbox": false,
+  "localContext": 32768
 }
 ```
 

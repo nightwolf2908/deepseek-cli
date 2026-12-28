@@ -104,9 +104,13 @@ func server(t *testing.T, replies ...message) *httptest.Server {
 	return s
 }
 
+func testAPI(base string) *connection {
+	return &connection{provider: providers[0], base: base, key: "clave", known: map[string]modelInfo{}}
+}
+
 func (a *agent) testTurn(t *testing.T, s *httptest.Server) ([]message, error) {
 	t.Helper()
-	return a.respond(t.Context(), s.Client(), s.URL, "clave", "deepseek-flash", []message{{Role: "user", Content: "hola"}})
+	return a.respond(t.Context(), s.Client(), testAPI(s.URL), "deepseek-flash", []message{{Role: "user", Content: "hola"}})
 }
 
 func TestTurnReadsEditsAndAnswers(t *testing.T) {
@@ -184,13 +188,13 @@ func TestEditRequiresFreshRead(t *testing.T) {
 	a, _ := testAgent(t)
 	path := write(t, a.root, "a.txt", "uno\n")
 	edit := call("Edit", map[string]any{"file_path": "a.txt", "old_string": "uno", "new_string": "dos"})
-	if _, err := a.prepare(nil, "", edit); err == nil {
+	if _, err := a.prepare(nil, edit); err == nil {
 		t.Fatal("editó sin leer")
 	}
 	if _, err := a.readFile(path, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	tool, err := a.prepare(nil, "", edit)
+	tool, err := a.prepare(nil, edit)
 	if err != nil {
 		t.Fatal(err)
 	}

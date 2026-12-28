@@ -17,15 +17,6 @@ const maxClipboardImage = 32 << 20
 
 var clipboardImageTypes = []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
 
-func supportsImages(model string) bool {
-	switch model {
-	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp":
-		return true
-	default:
-		return false
-	}
-}
-
 func clipboardImage(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()

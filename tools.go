@@ -70,11 +70,16 @@ type namedTool struct {
 }
 
 // toolList reúne las herramientas que puede usar el agente. El orden es fijo
-// para aprovechar la caché de DeepSeek.
+// para aprovechar la caché del servicio.
 func (a *agent) toolList() []json.RawMessage {
 	var tools []json.RawMessage
+	if !a.api.info(a.model).tools {
+		return nil
+	}
 	for _, tool := range builtinTools {
-		if a.allows(tool.name) {
+		// La búsqueda es un servicio de DeepSeek.
+		web := tool.name == "WebSearch" || tool.name == "WebFetch"
+		if a.allows(tool.name) && (!web || a.api.provider.id == "deepseek") {
 			tools = append(tools, tool.raw)
 		}
 	}
@@ -111,7 +116,7 @@ type preparedTool struct {
 	run    func(context.Context) (toolResult, error)
 }
 
-func (a *agent) prepare(client *http.Client, key string, call toolCall) (preparedTool, error) {
+func (a *agent) prepare(client *http.Client, call toolCall) (preparedTool, error) {
 	var args struct {
 		fileEdit
 		Content    string     `json:"content"`
@@ -311,7 +316,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		}}, nil
 
 	case "Agent":
-		return a.prepareAgent(client, key, call, args.Summary, args.Prompt, args.Kind)
+		return a.prepareAgent(client, call, args.Summary, args.Prompt, args.Kind)
 
 	case "TodoWrite":
 		for _, todo := range args.Todos {
@@ -337,7 +342,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 	case "WebSearch":
 		act := action{kind: actionWeb, title: fmt.Sprintf("Web(%q)", args.Query), rule: "WebSearch", ruleText: "web searches"}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
-			text, err := searchWeb(ctx, client, key, args.Query)
+			text, err := searchWeb(ctx, client, a.api, args.Query)
 			if err == nil && strings.Contains(text, "\nURL: ") {
 				a.charge(func(t *usageTotals) { t.Searches, t.USD = t.Searches+1, t.USD+searchPrice })
 			}
@@ -351,7 +356,7 @@ func (a *agent) prepare(client *http.Client, key string, call toolCall) (prepare
 		}
 		act := action{kind: actionWeb, title: "Fetch(" + args.URL + ")", rule: "WebFetch(" + host + ")", ruleText: "pages from " + host}
 		return preparedTool{act, func(ctx context.Context) (toolResult, error) {
-			text, err := fetchPage(ctx, client, key, args.URL)
+			text, err := fetchPage(ctx, client, a.api, args.URL)
 			if err == nil {
 				a.charge(func(t *usageTotals) { t.Searches, t.USD = t.Searches+1, t.USD+searchPrice })
 			}
@@ -432,10 +437,8 @@ func (a *agent) locate(path string) (resolved, shown string, guarded bool, err e
 	if err != nil {
 		return "", "", false, err
 	}
-	if config, err := os.UserConfigDir(); err == nil {
-		if secret, err := resolvePath(a.root, filepath.Join(config, "deepseek-cli", "api-key")); err == nil && secret == resolved {
-			return "", "", false, errors.New("the API key is not available to the agent")
-		}
+	if isKeyFile(resolved) {
+		return "", "", false, errors.New("the API key is not available to the agent")
 	}
 	if !insideDir(a.root, resolved) {
 		return resolved, resolved, true, nil
@@ -482,8 +485,8 @@ func (a *agent) readAny(ctx context.Context, path string, offset, limit int) (to
 }
 
 func (a *agent) readImage(path string) (toolResult, error) {
-	if !supportsImages(a.model) {
-		return toolResult{}, fmt.Errorf("%s does not support images; the user can choose deepseek-flash with /model", a.model)
+	if !a.api.info(a.model).vision {
+		return toolResult{}, fmt.Errorf("this model cannot see images; the user can %s", a.api.imageHint(a.model))
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -748,12 +751,7 @@ func (a *agent) shellCommand(ctx context.Context, command string, readOnly bool)
 		cmd = sandboxed
 	}
 	cmd.Dir = a.root
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "DEEPSEEK_API_KEY=") {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
-	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat")
+	cmd.Env = append(childEnviron(), "GIT_TERMINAL_PROMPT=0", "PAGER=cat", "GIT_PAGER=cat")
 	if readOnly {
 		// Estas consultas no preguntan: la configuración del repositorio no
 		// debe poder ejecutar programas al amparo de ellas.

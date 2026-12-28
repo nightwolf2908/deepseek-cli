@@ -6,15 +6,26 @@ import (
 	"time"
 )
 
-// contextWindow es el límite publicado para los modelos actuales de DeepSeek.
-const contextWindow = 1_000_000
+// modelPrice son USD por millón de tokens.
+type modelPrice struct {
+	hit, miss, output float64
+	peak              bool // tarifa doble en hora punta
+	// Una petición con más tokens que tier paga entera la otra tarifa.
+	tier                 int
+	longMiss, longOutput float64
+}
 
-type modelPrice struct{ hit, miss, output float64 } // USD por millón de tokens, fuera de hora punta
-
-// Precios publicados en api-docs.deepseek.com, consultados en diciembre de 2026.
+// Precios publicados por cada servicio, consultados en diciembre de 2026. Los
+// de Qwen son los de Singapur, sin el descuento por caché, que no publica.
 var modelPrices = map[string]modelPrice{
-	"deepseek-flash":  {0.003, 0.15, 0.60},
-	"deepseek-v4-pro": {0.022, 0.66, 1.98},
+	"deepseek-flash":          {hit: 0.003, miss: 0.15, output: 0.60, peak: true},
+	"deepseek-v4-pro":         {hit: 0.022, miss: 0.66, output: 1.98, peak: true},
+	"kimi-k3.2-flash":         {hit: 0.006, miss: 0.30, output: 1.20},
+	"kimi-k3.1-pro":           {hit: 0.20, miss: 2, output: 10},
+	"kimi-k3.1-pro-highspeed": {hit: 0.20, miss: 4, output: 20},
+	"qwen3.7-plus":            {hit: 0.40, miss: 0.40, output: 1.60, tier: 256_000, longMiss: 1.20, longOutput: 4.80},
+	"qwen4-max":               {hit: 1.50, miss: 1.50, output: 4.50},
+	"qwen3.8-flash":           {hit: 0.15, miss: 0.15, output: 0.47},
 }
 
 const searchPrice = 0.75 / 1000
@@ -49,13 +60,19 @@ func (t *usageTotals) add(model string, u tokenUsage, at time.Time) {
 	t.CacheHit += u.CacheHit
 	t.CacheMiss += miss
 	t.Output += u.Completion
+	if u.Free {
+		return
+	}
 	price, ok := modelPrices[model]
 	if !ok {
 		t.Unpriced = true
 		return
 	}
+	if price.tier > 0 && u.Prompt > price.tier {
+		price.hit, price.miss, price.output = price.longMiss, price.longMiss, price.longOutput
+	}
 	cost := (float64(u.CacheHit)*price.hit + float64(miss)*price.miss + float64(u.Completion)*price.output) / 1e6
-	if peakHour(at) {
+	if price.peak && peakHour(at) {
 		cost *= 2
 	}
 	t.USD += cost
@@ -126,9 +143,10 @@ func (a *agent) contextReport(history []message, exact int) string {
 		total, label = exact, "from the last response"
 	}
 	const width = 40
+	contextWindow := a.api.info(a.model).window
 	used := min(width, (total*width+contextWindow-1)/contextWindow)
 	var out strings.Builder
-	fmt.Fprintf(&out, "Context: %s of %s tokens (%.1f%%, %s)\n", thousands(total), thousands(contextWindow), float64(total)*100/contextWindow, label)
+	fmt.Fprintf(&out, "Context: %s of %s tokens (%.1f%%, %s)\n", thousands(total), thousands(contextWindow), float64(total)*100/float64(contextWindow), label)
 	fmt.Fprintf(&out, "%s%s\n\nApproximate breakdown\n", strings.Repeat("█", used), strings.Repeat("░", width-used))
 	for _, part := range parts {
 		fmt.Fprintf(&out, "  %-18s %s\n", part.name, thousands(part.size))

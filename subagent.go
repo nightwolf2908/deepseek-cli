@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const maxParallelAgents = 4
+const (
+	maxParallelAgents = 4
+	fastModel         = "fast" // el modelo barato del servicio en uso
+)
 
 // agentKind define un tipo de subagente: sus instrucciones y herramientas.
 type agentKind struct {
@@ -26,7 +29,7 @@ type agentKind struct {
 
 var builtinAgents = []agentKind{
 	{
-		name: "explore", readOnly: true, model: deepSeekModels[0],
+		name: "explore", readOnly: true, model: fastModel,
 		description: "Fast read-only research: find files, trace how something works, answer questions about the code.",
 		tools:       []string{"Read", "Glob", "Grep", "Bash", "WebSearch", "WebFetch"},
 	},
@@ -106,7 +109,7 @@ Finish with a complete and concise report: the answer, exact paths and lines, wh
 	return text
 }
 
-func (a *agent) prepareAgent(client *http.Client, key string, call toolCall, description, prompt, kindName string) (preparedTool, error) {
+func (a *agent) prepareAgent(client *http.Client, call toolCall, description, prompt, kindName string) (preparedTool, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return preparedTool{}, errors.New("provide a prompt for the subagent")
 	}
@@ -119,12 +122,15 @@ func (a *agent) prepareAgent(client *http.Client, key string, call toolCall, des
 		return preparedTool{}, fmt.Errorf("there is no subagent type %q", kindName)
 	}
 	kind, model := kinds[i], a.model
-	// Con un modelo ajeno a DeepSeek no se supone que existan los otros.
-	if kind.model != "" && slices.Contains(deepSeekModels, a.model) {
-		if !slices.Contains(deepSeekModels, kind.model) {
-			return preparedTool{}, fmt.Errorf("the subagent %s uses an unknown model %q", kind.name, kind.model)
-		}
+	switch service := a.api.provider; {
+	case kind.model == "", !service.has(a.model):
+		// Con un modelo propio o desconocido no se supone que existan otros.
+	case kind.model == fastModel:
+		model = service.fast
+	case service.has(kind.model):
 		model = kind.model
+	case !knownModel(kind.model):
+		return preparedTool{}, fmt.Errorf("the subagent %s uses an unknown model %q", kind.name, kind.model)
 	}
 	label := excerpt(strings.ReplaceAll(orDefault(description, prompt), "\n", " "), 80)
 	act := action{kind: actionAgent, id: call.ID, title: "Agent(" + kind.name + ": " + label + ")"}
@@ -135,7 +141,7 @@ func (a *agent) prepareAgent(client *http.Client, key string, call toolCall, des
 		child.seen, child.memory = map[string]string{}, &agentMemory{}
 		child.checkpoint = func([]message) error { return nil }
 		started := time.Now()
-		history, err := child.respond(ctx, client, a.url, key, model, []message{{Role: "user", Content: prompt}})
+		history, err := child.respond(ctx, client, a.api, model, []message{{Role: "user", Content: prompt}})
 		stats := fmt.Sprintf("%d tool uses · %s tokens · %s", front.tools, thousands(front.tokens), time.Since(started).Round(time.Second))
 		if ctx.Err() != nil {
 			return toolResult{}, fmt.Errorf("interrupted after %s; it may have left work half done", stats)
@@ -149,7 +155,7 @@ func (a *agent) prepareAgent(client *http.Client, key string, call toolCall, des
 
 // runAgents ejecuta a la vez varias llamadas seguidas a Agent. history solo se
 // toca con el cerrojo, porque se guarda mientras otros siguen trabajando.
-func (a *agent) runAgents(ctx context.Context, client *http.Client, key string, calls []toolCall, history []message, first int) error {
+func (a *agent) runAgents(ctx context.Context, client *http.Client, calls []toolCall, history []message, first int) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	group := *a
@@ -174,7 +180,7 @@ func (a *agent) runAgents(ctx context.Context, client *http.Client, key string, 
 				history[first+i] = slot
 				return a.checkpoint(history)
 			}
-			err := group.execute(ctx, client, key, call, &slot, save)
+			err := group.execute(ctx, client, call, &slot, save)
 			if saveErr := save(); err == nil {
 				err = saveErr
 			}

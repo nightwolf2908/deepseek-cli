@@ -59,24 +59,27 @@ func (a *agent) systemMessage() string {
 }
 
 // askSide responde sin herramientas. Envía las mismas definiciones que el
-// agente para que DeepSeek pueda aprovechar la caché de la conversación.
-func askSide(ctx context.Context, client *http.Client, url, key, model, effort string, side *sideContext, question string, onText func(string)) (tokenUsage, error) {
+// agente para que el servicio pueda aprovechar la caché de la conversación.
+func askSide(ctx context.Context, client *http.Client, api *connection, model, effort string, side *sideContext, question string, onText func(string)) (tokenUsage, error) {
 	messages := append(slices.Clip(side.messages), message{Role: "user", Content: sidePrompt + question})
 	if effort != "off" {
 		effort = "low" // se espera una respuesta rápida
 	}
-	res, err := requestChat(ctx, client, url, key, model, effort, messages, side.tools, "none", io.Discard)
+	if err := api.discover(ctx, client, model); err != nil {
+		return tokenUsage{}, err
+	}
+	res, err := requestChat(ctx, client, api, chatRequest{model: model, effort: effort, messages: messages, tools: side.tools, choice: "none"}, io.Discard)
 	if err != nil {
 		return tokenUsage{}, err
 	}
 	defer res.Body.Close()
-	reply, err := readStream(res.Body, onText, func(string) {})
+	reply, err := api.read(res.Body, onText, func(string) {})
 	switch {
 	case err != nil:
 	case strings.TrimSpace(reply.message.Content) == "":
-		err = errors.New("DeepSeek returned an empty response")
+		err = errors.New(api.provider.name + " returned an empty response")
 	case reply.finish != "stop":
-		err = fmt.Errorf("DeepSeek cut the response short: %s", reply.finish)
+		err = fmt.Errorf("%s cut the response short: %s", api.provider.name, reply.finish)
 	}
 	return reply.usage, err
 }
@@ -120,12 +123,12 @@ func (u *ui) askBtw(question string) tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	u.sideID++
-	id, client, key, model, effort, send := u.sideID, u.client, u.key, u.model, u.agent.effort, u.send
+	id, client, api, model, effort, send := u.sideID, u.client, u.api, u.model, u.agent.effort, u.send
 	u.side = &btw{id: id, question: question, busy: true, started: time.Now(), cancel: cancel}
 	u.sideOpen = true
 	return tea.Batch(btwTick(id), func() tea.Msg {
 		defer cancel()
-		used, err := askSide(ctx, client, chatEndpoint(), key, model, effort, side, question, func(text string) { send(btwTextMsg{id, text}) })
+		used, err := askSide(ctx, client, api, model, effort, side, question, func(text string) { send(btwTextMsg{id, text}) })
 		return btwDoneMsg{id, model, used, err}
 	})
 }

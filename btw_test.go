@@ -34,13 +34,12 @@ func TestBtwAsksWithoutToolsOrHistory(t *testing.T) {
 		replies.Config.Handler.ServeHTTP(w, r)
 	}))
 	defer proxy.Close()
-	t.Setenv("DEEPSEEK_BASE_URL", proxy.URL)
-	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, proxy.Client(), "clave", "deepseek-flash", defaultSettings(), true)
+	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, proxy.Client(), testAPI(proxy.URL), "deepseek-flash", defaultSettings(), true)
 	u.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 	u.session.Messages = []message{{Role: "user", Content: "antes"}}
 	u.askBtw("¿qué es?")
 	side := u.side
-	used, err := askSide(t.Context(), proxy.Client(), chatEndpoint(), "clave", u.model, a.effort, u.idleSide(), side.question, func(text string) { u.Update(btwTextMsg{side.id, text}) })
+	used, err := askSide(t.Context(), proxy.Client(), u.api, u.model, a.effort, u.idleSide(), side.question, func(text string) { u.Update(btwTextMsg{side.id, text}) })
 	u.Update(btwDoneMsg{side.id, u.model, used, err})
 	if err != nil || side.answer != "respuesta" || side.busy {
 		t.Fatalf("%+v %v", side, err)
@@ -61,7 +60,7 @@ func TestBtwAsksWithoutToolsOrHistory(t *testing.T) {
 
 func TestClosingBtwKeepsWhatArrived(t *testing.T) {
 	a, _ := testAgent(t)
-	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, "", "deepseek-flash", defaultSettings(), true)
+	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, &connection{provider: providers[0], base: providers[0].base}, "deepseek-flash", defaultSettings(), true)
 	u.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 	canceled := false
 	u.side, u.sideOpen, u.sideID = &btw{id: 1, busy: true, answer: "a medias", cancel: func() { canceled = true }}, true, 1
@@ -80,7 +79,7 @@ func TestClosingBtwKeepsWhatArrived(t *testing.T) {
 
 func TestBtwPanelFitsAndScrolls(t *testing.T) {
 	a, _ := testAgent(t)
-	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, "", "deepseek-flash", defaultSettings(), true)
+	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, &connection{provider: providers[0], base: providers[0].base}, "deepseek-flash", defaultSettings(), true)
 	u.side, u.sideOpen = &btw{question: strings.Repeat("larga ", 60), answer: strings.Repeat("- línea\n", 50) + "- final"}, true
 	for _, size := range [][2]int{{100, 40}, {40, 14}, {20, 8}} {
 		u.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})

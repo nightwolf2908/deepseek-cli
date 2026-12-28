@@ -20,10 +20,9 @@ type contentPart struct {
 
 // completionMessages prepara el historial para la API. Con razonamiento activo
 // y herramientas, DeepSeek exige recibir el razonamiento de cada respuesta.
-func completionMessages(model string, history []message, thinking bool) []completionMessage {
+func completionMessages(vision bool, history []message, thinking bool) []completionMessage {
 	// Leave room for text and tool data within DeepSeek's 48 MiB request limit.
 	budget := 43 << 20
-	vision := supportsImages(model)
 	messages := make([]completionMessage, len(history))
 	for i := len(history) - 1; i >= 0; i-- {
 		entry := history[i]

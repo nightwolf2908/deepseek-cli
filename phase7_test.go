@@ -275,7 +275,7 @@ func TestSubagentsRunInParallelAndReport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	a.front.(*fakeFrontend).answer = decisionYes
-	history, err := a.respond(ctx, s.Client(), s.URL, "clave", "deepseek-flash", []message{{Role: "user", Content: "hola"}})
+	history, err := a.respond(ctx, s.Client(), testAPI(s.URL), "deepseek-flash", []message{{Role: "user", Content: "hola"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestCustomAgents(t *testing.T) {
 	if !strings.Contains(child.instructions(), "BUSCA-FALLOS") {
 		t.Error("faltan sus instrucciones")
 	}
-	if _, err := child.prepare(nil, "", call("Edit", map[string]any{})); err == nil {
+	if _, err := child.prepare(nil, call("Edit", map[string]any{})); err == nil {
 		t.Error("usó una herramienta no permitida")
 	}
 }
@@ -348,8 +348,10 @@ func TestCheckAPIKey(t *testing.T) {
 		fmt.Fprint(w, body)
 	}))
 	defer s.Close()
-	t.Setenv("DEEPSEEK_BASE_URL", s.URL)
-	check := func() (bool, error) { return checkAPIKey(t.Context(), s.Client(), "sk-x") }
+	check := func() (bool, error) {
+		_, funded, err := (&connection{provider: providers[0], base: s.URL, key: "sk-x"}).check(t.Context(), s.Client())
+		return funded, err
+	}
 	if funded, err := check(); !funded || err != nil {
 		t.Error(funded, err)
 	}
@@ -370,8 +372,8 @@ func TestCheckAPIKey(t *testing.T) {
 func TestSetupFitsAndHidesTheKey(t *testing.T) {
 	a, _ := testAgent(t)
 	config := defaultSettings()
-	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, "", "deepseek-flash", config, true)
-	u.setup = newSetup(config)
+	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, &connection{provider: providers[0], base: providers[0].base}, "deepseek-flash", config, true)
+	u.setup = newSetup(config, u.api)
 	for _, size := range [][2]int{{100, 40}, {80, 24}, {40, 14}, {20, 8}} {
 		u.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		for step := setupTheme; step <= setupNotes; step++ {
@@ -388,14 +390,14 @@ func TestSetupFitsAndHidesTheKey(t *testing.T) {
 	}
 	u.setup.checks, u.setup.checking = 1, 1
 	u.Update(keyCheckedMsg{id: 1, err: errors.New("sin red")})
-	if !u.setup.canSkip || u.key != "" {
+	if !u.setup.canSkip || u.api.key != "" {
 		t.Error("debe ofrecer guardarla sin comprobar")
 	}
 	u.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
-	if saved, err := readAPIKey(); err != nil || saved != "sk-secreta" || u.key != saved || u.setup.step != setupNotes {
+	if saved, err := providers[0].readKey(); err != nil || saved != "sk-secreta" || u.api.key != saved || u.setup.step != setupNotes {
 		t.Errorf("%q %v", saved, err)
 	}
-	path, _ := apiKeyPath()
+	path, _ := providers[0].keyPath()
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
 		t.Error(info, err)
 	}

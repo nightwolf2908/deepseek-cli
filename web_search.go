@@ -13,19 +13,19 @@ import (
 	"unicode/utf8"
 )
 
-func searchWeb(ctx context.Context, client *http.Client, key, query string) (string, error) {
+func searchWeb(ctx context.Context, client *http.Client, api *connection, query string) (string, error) {
 	const resultCount = 5
 	query = strings.TrimSpace(query)
 	if query == "" || !utf8.ValidString(query) || utf8.RuneCountInString(query) > 128 {
 		return "", errors.New("web search requires a query of 1–128 characters")
 	}
-	if key != "" && strings.Contains(query, key) {
+	if api.key != "" && strings.Contains(query, api.key) {
 		return "", errors.New("the web search query contains a credential")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	response, err := requestCompletion(ctx, client, toolsEndpoint("search"), key, map[string]any{
+	response, err := api.post(ctx, client, api.base+"/v1/tools/search", map[string]any{
 		"query": query,
 		"count": resultCount,
 	})
@@ -86,10 +86,10 @@ func searchWeb(ctx context.Context, client *http.Client, key, query string) (str
 }
 
 // fetchPage pide a DeepSeek el contenido de una página pública en Markdown.
-func fetchPage(ctx context.Context, client *http.Client, key, address string) (string, error) {
+func fetchPage(ctx context.Context, client *http.Client, api *connection, address string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	response, err := requestCompletion(ctx, client, toolsEndpoint("fetch"), key, map[string]any{"url": address})
+	response, err := api.post(ctx, client, api.base+"/v1/tools/fetch", map[string]any{"url": address})
 	if err != nil {
 		return "", fmt.Errorf("could not read the page: %w", err)
 	}

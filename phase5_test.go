@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,7 +17,7 @@ import (
 
 func runTool(t *testing.T, a *agent, client *http.Client, c toolCall) (toolResult, error) {
 	t.Helper()
-	tool, err := a.prepare(client, "clave", c)
+	tool, err := a.prepare(client, c)
 	if err != nil {
 		return toolResult{}, err
 	}
@@ -82,7 +83,7 @@ func TestReadImageAndPDF(t *testing.T) {
 	if err != nil || !strings.HasPrefix(got.image, "data:image/png;base64,") {
 		t.Fatalf("%+v %v", got, err)
 	}
-	sent, _ := json.Marshal(completionMessages(a.model, []message{{Role: "tool", ToolCallID: "x", Content: got.text, Image: got.image}}, true))
+	sent, _ := json.Marshal(completionMessages(true, []message{{Role: "tool", ToolCallID: "x", Content: got.text, Image: got.image}}, true))
 	if !strings.Contains(string(sent), `"type":"image_url"`) || !strings.Contains(string(sent), `"tool_call_id":"x"`) {
 		t.Fatalf("%s", sent)
 	}
@@ -113,9 +114,9 @@ func TestWebFetch(t *testing.T) {
 		fmt.Fprintf(w, `{"title":"T","content":"contenido de %s"}`, body.URL)
 	}))
 	defer s.Close()
-	t.Setenv("DEEPSEEK_BASE_URL", s.URL)
+	a.api = testAPI(s.URL)
 	c := call("WebFetch", map[string]any{"url": "https://Ejemplo.com/x"})
-	tool, err := a.prepare(s.Client(), "clave", c)
+	tool, err := a.prepare(s.Client(), c)
 	if err != nil || tool.action.rule != "WebFetch(ejemplo.com)" || a.perms.check(tool.action) != verdictAsk {
 		t.Fatalf("%+v %v", tool.action, err)
 	}
@@ -131,7 +132,7 @@ func TestWebFetch(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if s, err := loadSettings(); err != nil || s != defaultSettings() {
+	if s, err := loadSettings(); err != nil || !reflect.DeepEqual(s, defaultSettings()) {
 		t.Fatalf("%+v %v", s, err)
 	}
 	config, _ := os.UserConfigDir()
@@ -139,7 +140,7 @@ func TestSettings(t *testing.T) {
 	if err := saveSetting("theme", "light"); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := loadSettings(); err != nil || s.Theme != "light" || s.Effort != "low" || s.Model != deepSeekModels[0] {
+	if s, err := loadSettings(); err != nil || s.Theme != "light" || s.Effort != "low" || s.Model != providers[0].defaultModel() {
 		t.Fatalf("%+v %v", s, err)
 	}
 	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "propia") {

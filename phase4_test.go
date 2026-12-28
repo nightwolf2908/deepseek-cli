@@ -120,7 +120,7 @@ func TestRewindRestoresOnlyAgentChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, call := range calls {
-			tool, err := a.prepare(nil, "", call)
+			tool, err := a.prepare(nil, call)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,7 +182,7 @@ func TestForcedCompactKeepsHistory(t *testing.T) {
 	history := []message{{Role: "user", Content: "hola"}, {Role: "assistant", Content: "qué tal"}}
 	var memory agentMemory
 	var recorded tokenUsage
-	err := memory.compact(t.Context(), s.Client(), s.URL, "", "m", history, &strings.Builder{}, compactOptions{force: true, focus: "la API", record: func(u tokenUsage) { recorded = u }})
+	err := memory.compact(t.Context(), s.Client(), testAPI(s.URL), "m", history, &strings.Builder{}, compactOptions{force: true, focus: "la API", record: func(u tokenUsage) { recorded = u }})
 	if err != nil || memory.Summary != "resumen" || memory.Through != 2 || recorded.Prompt != 7 || !strings.Contains(asked, "la API") || !strings.Contains(asked, "hola") {
 		t.Fatalf("%+v %v %q", memory, err, asked)
 	}

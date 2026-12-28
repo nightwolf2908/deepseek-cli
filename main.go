@@ -19,7 +19,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.8.0"
+const version = "0.9.0"
 
 func writePrivateFile(dir, path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -57,7 +57,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	model := flag.String("model", config.Model, "DeepSeek model")
+	providerName := flag.String("provider", config.Provider, "who runs the model: deepseek, kimi, qwen, ollama or custom")
+	model := flag.String("model", "", "model to use")
 	modeName := flag.String("mode", config.Mode, "permissions: "+strings.Join(modeNames[:], ", "))
 	sandbox := flag.Bool("sandbox", config.Sandbox, "run commands with Bubblewrap, without network access")
 	effort := flag.String("effort", config.Effort, "reasoning effort: "+strings.Join(effortLevels, ", "))
@@ -110,12 +111,27 @@ func run() error {
 		return errors.New("the interface needs a terminal; provide a prompt to use pipes")
 	}
 
-	key, err := readAPIKey()
+	service, err := findProvider(*providerName)
 	if err != nil {
 		return err
 	}
-	if key == "" && !interactive {
-		return errNoKey
+	api, err := service.connect(config)
+	if err != nil {
+		return err
+	}
+	if *model == "" {
+		*model = config.modelFor(service)
+	}
+	if !interactive {
+		if !api.ready() && service.id == "deepseek" {
+			return errNoKey
+		}
+		if !api.ready() {
+			return fmt.Errorf("%s is not set up yet. Run deepseek -provider %s without a prompt to do it", service.name, service.id)
+		}
+		if *model == "" {
+			return fmt.Errorf("choose a model for %s with -model", service.name)
+		}
 	}
 	store, err := openSessionStore()
 	if err != nil {
@@ -155,7 +171,7 @@ func run() error {
 		})
 		question := message{Role: "user", Content: prompt}
 		if !resumeLast {
-			_, err := assistant.respond(ctx, client, chatEndpoint(), key, *model, []message{question})
+			_, err := assistant.respond(ctx, client, api, *model, []message{question})
 			return err
 		}
 		session, err := store.load(last.id)
@@ -163,14 +179,14 @@ func run() error {
 			return err
 		}
 		assistant.attach(store, &session, prompt)
-		history, err := assistant.respond(ctx, client, chatEndpoint(), key, *model, append(session.Messages, question))
+		history, err := assistant.respond(ctx, client, api, *model, append(session.Messages, question))
 		session.Messages, session.Pending = history, err != nil && !errors.Is(err, errRejected)
 		return errors.Join(err, store.save(&session))
 	}
 
-	ui := newUI(assistant, store, client, key, *model, config, lipgloss.HasDarkBackground())
-	if key == "" {
-		ui.setup = newSetup(config)
+	ui := newUI(assistant, store, client, api, *model, config, lipgloss.HasDarkBackground())
+	if !api.ready() || *model == "" {
+		ui.setup = newSetup(config, api)
 	}
 	switch {
 	case resumeLast:

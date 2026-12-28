@@ -21,15 +21,27 @@ type settings struct {
 	Theme    string `json:"theme"`
 	Language string `json:"language"`
 	Sandbox  bool   `json:"sandbox"`
+
+	Provider     string            `json:"provider"`
+	Models       map[string]string `json:"models"`       // último modelo usado en cada servicio
+	Addresses    map[string]string `json:"addresses"`    // direcciones distintas de la habitual
+	LocalContext int               `json:"localContext"` // tokens para los modelos propios
 }
 
 func defaultSettings() settings {
-	return settings{Model: deepSeekModels[0], Effort: defaultEffort, Mode: modeNames[0], Theme: themeNames[0], Language: "auto"}
+	return settings{Provider: providers[0].id, Model: providers[0].defaultModel(), Effort: defaultEffort, Mode: modeNames[0], Theme: themeNames[0], Language: "auto"}
 }
 
 func (s settings) validate() error {
-	if s.Model == "" || s.Language == "" {
+	p, err := findProvider(s.Provider)
+	if err != nil {
+		return err
+	}
+	if s.Model == "" && !p.dynamic() || s.Language == "" {
 		return errors.New("model and language cannot be empty")
+	}
+	if s.LocalContext != 0 && s.LocalContext < 4096 {
+		return errors.New("localContext must be at least 4096 tokens")
 	}
 	if !slices.Contains(effortLevels, s.Effort) {
 		return fmt.Errorf("unknown reasoning effort %q; use %s", s.Effort, strings.Join(effortLevels, ", "))
@@ -37,8 +49,16 @@ func (s settings) validate() error {
 	if !slices.Contains(themeNames, s.Theme) {
 		return fmt.Errorf("unknown theme %q; use %s", s.Theme, strings.Join(themeNames, ", "))
 	}
-	_, err := parseMode(s.Mode)
+	_, err = parseMode(s.Mode)
 	return err
+}
+
+// modelFor recuerda el último modelo usado con cada servicio.
+func (s settings) modelFor(p *provider) string {
+	if p.id == s.Provider {
+		return s.Model
+	}
+	return orDefault(s.Models[p.id], p.defaultModel())
 }
 
 func settingsPath() (string, error) {

@@ -105,7 +105,8 @@ func (r healthReport) render(width int) string {
 // del bucle de la interfaz. Solo consulta: no arregla nada por su cuenta.
 type doctor struct {
 	client  *http.Client
-	key     string
+	api     *connection
+	model   string
 	agent   *agent
 	store   sessionStore
 	sandbox bool
@@ -151,32 +152,78 @@ func checkInstallation() healthGroup {
 }
 
 func (d doctor) checkAccount(ctx context.Context) healthGroup {
-	g := healthGroup{name: "DeepSeek account"}
-	if d.key == "" {
-		g.add(healthBad, "There is no API key", "Run deepseek to set it up, or use /login.")
+	p := d.api.provider
+	if p.dynamic() {
+		return d.checkServer(ctx)
+	}
+	g := healthGroup{name: p.name + " account"}
+	if d.api.key == "" {
+		g.add(healthBad, "There is no API key", "Run deepseek to set it up, or use /login. To use another service: /provider.")
 		return g
 	}
 	source := "the saved key"
-	if os.Getenv("DEEPSEEK_API_KEY") != "" {
-		source = "the DEEPSEEK_API_KEY variable"
-	} else if path, err := apiKeyPath(); err == nil {
+	if p.envKey() != "" {
+		source = "the " + p.keyEnv + " variable"
+	} else if path, err := p.keyPath(); err == nil {
 		if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0077 != 0 {
 			g.add(healthWarn, "Other users of this computer can read your API key", "Run: chmod 600 "+shellQuote(path))
 		}
 	}
-	funded, err := checkAPIKey(ctx, d.client, d.key)
+	base, funded, err := d.api.check(ctx, d.client)
 	switch {
 	case errors.Is(err, errKeyRejected):
-		g.add(healthBad, "DeepSeek rejected "+source, "Use /login to change it, or update the variable if it comes from there.")
+		g.add(healthBad, p.name+" rejected "+source, "Use /login to change it, or update the variable if it comes from there.")
 	case err != nil:
-		g.add(healthBad, "Could not connect to DeepSeek: "+err.Error(), "Check your connection and try again.")
+		g.add(healthBad, "Could not connect to "+p.name+": "+err.Error(), "Check your connection and try again.")
+	case base != d.api.base:
+		g.add(healthBad, "The key belongs to another region: "+base, "Use /login to enter it again, or set "+p.baseEnv+" to that address.")
 	case !funded:
-		g.add(healthBad, "Connected with "+source+", but the account has no balance", "Add credit at "+topUpPage)
+		g.add(healthBad, "Connected with "+source+", but the account has no balance", "Add credit at "+p.topUpPage)
+	case p.id == "qwen":
+		g.add(healthGood, "Connected with "+source, "Qwen does not offer a way to check the balance.")
 	default:
 		g.add(healthGood, "Connected with "+source+"; the account has balance", "")
 	}
-	if os.Getenv("DEEPSEEK_BASE_URL") != "" {
-		g.add(healthNote, "Using another server, from DEEPSEEK_BASE_URL", "")
+	g.add(healthGood, "Model: "+d.model, "")
+	if d.api.base != p.base {
+		g.add(healthNote, "Using the address "+d.api.base, "")
+	}
+	return g
+}
+
+// checkServer revisa un servidor propio.
+func (d doctor) checkServer(ctx context.Context) healthGroup {
+	p := d.api.provider
+	g := healthGroup{name: p.name}
+	if d.api.base == "" {
+		g.add(healthBad, "There is no server address", "Use /provider to set it.")
+		return g
+	}
+	models, err := d.api.list(ctx, d.client)
+	if err != nil {
+		g.add(healthBad, "Could not connect to "+d.api.base+": "+err.Error(), "Check that the server is running, or use /provider to choose another.")
+		return g
+	}
+	g.add(healthGood, "Connected to "+d.api.base+" · "+countOf(len(models), "model"), "")
+	if d.model == "" {
+		g.add(healthBad, "No model is selected", "Choose one with /model.")
+		return g
+	}
+	if err := d.api.discover(ctx, d.client, d.model); err != nil {
+		g.add(healthBad, err.Error(), "Or choose another with /model.")
+		return g
+	}
+	if !slices.ContainsFunc(models, func(m modelInfo) bool { return m.id == d.model || m.id == d.model+":latest" }) {
+		g.add(healthWarn, "The server does not list the model "+d.model, "Choose another with /model.")
+		return g
+	}
+	info := d.api.info(d.model)
+	g.add(healthGood, fmt.Sprintf("Model: %s · context of %s tokens", d.model, thousands(info.window)), "")
+	if !info.tools {
+		g.add(healthBad, "This model cannot use tools, so it can only chat", "Choose another with /model.")
+	}
+	if info.window < 16<<10 {
+		g.add(healthWarn, "The context is very small: it will forget earlier work often", "Raise localContext in settings.json, or choose another model.")
 	}
 	return g
 }
@@ -324,7 +371,7 @@ func (u *ui) examine() tea.Cmd {
 	u.screen.follow = true
 	over := make(chan struct{})
 	u.turnOver = over
-	d := doctor{u.client, u.key, u.agent, u.store, u.agent.sandbox, true}
+	d := doctor{u.client, u.api, u.model, u.agent, u.store, u.agent.sandbox, true}
 	return tea.Batch(tick, func() tea.Msg {
 		defer close(over)
 		report := d.run(ctx)
@@ -358,12 +405,16 @@ func runDoctorCommand(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	key, keyErr := readAPIKey()
-	report := doctor{&http.Client{}, key, assistant, store, config.Sandbox, false}.run(context.Background())
-	fmt.Fprintln(out, report.render(100))
-	if keyErr != nil {
-		return keyErr
+	service, err := findProvider(config.Provider)
+	if err != nil {
+		return err
 	}
+	api, err := service.connect(config)
+	if err != nil {
+		return err
+	}
+	report := doctor{&http.Client{}, api, config.Model, assistant, store, config.Sandbox, false}.run(context.Background())
+	fmt.Fprintln(out, report.render(100))
 	if report.count(healthBad) > 0 {
 		return errors.New("fix the problems marked with ✘")
 	}

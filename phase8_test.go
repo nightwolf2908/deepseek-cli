@@ -17,7 +17,7 @@ func testUI(t *testing.T, width, height int) *ui {
 	t.Helper()
 	a, _ := testAgent(t)
 	store := sessionStore{dir: filepath.Join(t.TempDir(), workspaceBucket(a.root)), workspace: a.root}
-	u := newUI(a, store, http.DefaultClient, "clave", "deepseek-flash", defaultSettings(), true)
+	u := newUI(a, store, http.DefaultClient, testAPI("http://127.0.0.1:9"), "deepseek-flash", defaultSettings(), true)
 	u.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return u
 }
@@ -121,10 +121,10 @@ func TestDoctor(t *testing.T) {
 	t.Setenv("DEEPSEEK_BASE_URL", api.URL)
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	u := testUI(t, 60, 24)
-	if err := saveAPIKey("secreta"); err != nil {
+	if err := providers[0].saveKey("secreta"); err != nil {
 		t.Fatal(err)
 	}
-	d := doctor{api.Client(), "secreta", u.agent, u.store, false, true}
+	d := doctor{api.Client(), &connection{provider: providers[0], base: api.URL, key: "secreta"}, u.model, u.agent, u.store, false, true}
 	report := d.run(t.Context())
 	text := ansi.Strip(report.render(58))
 	if report.count(healthBad) != 0 || !strings.Contains(text, "Version "+version) || !strings.Contains(text, "has balance") || strings.Contains(text, "secreta") {
@@ -137,7 +137,7 @@ func TestDoctor(t *testing.T) {
 	}
 	// Clave rechazada, legible por otros, y configuración dañada.
 	status = 401
-	key, _ := apiKeyPath()
+	key, _ := providers[0].keyPath()
 	_ = os.Chmod(key, 0644)
 	config, _ := settingsPath()
 	_ = os.WriteFile(config, []byte(`{"mode":"raro"}`), 0600)

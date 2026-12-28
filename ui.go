@@ -23,7 +23,8 @@ type slashCommand struct{ name, description string }
 
 var slashCommands = []slashCommand{
 	{"/help", "Show commands and shortcuts"},
-	{"/model", "Change the DeepSeek model"},
+	{"/provider", "Switch between DeepSeek, Kimi, Qwen, Ollama and other servers"},
+	{"/model", "Change the model"},
 	{"/effort", "Set how much it reasons before answering"},
 	{"/config", "Set the model, theme, language and other preferences"},
 	{"/permissions", "Show and remove saved permissions"},
@@ -44,7 +45,7 @@ var slashCommands = []slashCommand{
 	{"/continue", "Continue an unfinished turn"},
 	{"/buddy", "Hatch a companion; also pet, name, off and on"},
 	{"/doctor", "Check that everything is set up correctly"},
-	{"/login", "Change your DeepSeek API key"},
+	{"/login", "Change the API key of the current provider"},
 	{"/exit", "Quit"},
 }
 
@@ -62,7 +63,7 @@ Shortcuts
   wheel · pgup/pgdn  Scroll the conversation; ctrl+end goes to the end
   drag               Select and copy text with the mouse
   ctrl+o             Show or hide full output and reasoning
-  ctrl+v             Paste an image (deepseek-flash only)
+  ctrl+v             Paste an image, if the model supports them
   ctrl+c twice       Quit`
 
 var workingWords = []string{"Diving", "Swimming", "Exploring the deep", "Riding the current", "Coming up for air"}
@@ -171,7 +172,7 @@ type ui struct {
 	send   func(tea.Msg)
 	agent  *agent
 	client *http.Client
-	key    string
+	api    *connection
 	model  string
 	md     markdownRenderer
 
@@ -233,7 +234,7 @@ type ui struct {
 	hint         string
 }
 
-func newUI(a *agent, store sessionStore, client *http.Client, key, model string, config settings, dark bool) *ui {
+func newUI(a *agent, store sessionStore, client *http.Client, api *connection, model string, config settings, dark bool) *ui {
 	input := textarea.New()
 	input.ShowLineNumbers = false
 	input.MaxHeight = 0
@@ -250,11 +251,11 @@ func newUI(a *agent, store sessionStore, client *http.Client, key, model string,
 	input.SetHeight(1)
 	input.Focus()
 	u := &ui{
-		agent: a, store: store, home: store, client: client, key: key, model: model,
+		agent: a, store: store, home: store, client: client, api: api, model: model,
 		config: config, dark: dark, input: input, width: 80, height: 24,
 		pastes: map[string]string{}, send: func(tea.Msg) {}, screen: screen{follow: true},
 	}
-	a.front = uiFrontend{u}
+	a.front, a.api, a.model = uiFrontend{u}, api, model
 	a.jobs.onExit = func(j *job) { u.send(jobDoneMsg{j}) }
 	u.useTheme(config.Theme)
 	u.loadHistory()
@@ -266,7 +267,9 @@ func newUI(a *agent, store sessionStore, client *http.Client, key, model string,
 	return u
 }
 
-func (u *ui) Init() tea.Cmd { return tea.Batch(textarea.Blink, u.loadFiles(), u.buddyTick()) }
+func (u *ui) Init() tea.Cmd {
+	return tea.Batch(textarea.Blink, u.loadFiles(), u.buddyTick(), u.discoverModel())
+}
 
 // shutdown espera a que el turno guarde su estado antes de salir.
 func (u *ui) shutdown() {
@@ -385,7 +388,11 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 	case btwDoneMsg:
 		u.finishBtw(msg)
 	case keyCheckedMsg:
-		u.keyChecked(msg)
+		return u.keyChecked(msg)
+	case modelsMsg:
+		u.showModels(msg)
+	case modelReadyMsg:
+		u.modelReady(msg)
 	case keyPastedMsg:
 		if u.setup != nil && u.setup.checking == 0 {
 			u.setup.paste(msg.text)
@@ -532,7 +539,7 @@ func (u *ui) startTurn(prompt, shown, image string) tea.Cmd {
 	model := u.model
 	return tea.Batch(tick, func() tea.Msg {
 		defer close(over)
-		history, err := u.agent.respond(ctx, u.client, chatEndpoint(), u.key, model, pending)
+		history, err := u.agent.respond(ctx, u.client, u.api, model, pending)
 		return turnDoneMsg{history, err, ctx.Err() != nil}
 	})
 }
@@ -559,8 +566,8 @@ func (u *ui) finishTurn(msg turnDoneMsg) tea.Cmd {
 		switch errors.As(msg.err, &failure); {
 		case failure != nil && failure.status == http.StatusUnauthorized:
 			u.notice("Use /login to change your API key, and then /continue.")
-		case failure != nil && failure.status == http.StatusPaymentRequired:
-			u.notice("Add credit at " + topUpPage + " and then use /continue.")
+		case failure != nil && failure.unfunded():
+			u.notice("Add credit at " + u.api.provider.topUpPage + " and then use /continue, or switch with /provider.")
 		default:
 			u.notice("Use /continue to resume this turn.")
 		}
@@ -738,8 +745,8 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 	case "ctrl+v":
-		if !supportsImages(u.model) {
-			u.hint = "Choose deepseek-flash with /model to send images"
+		if !u.api.info(u.model).vision {
+			u.hint = "This model cannot see images: " + u.api.imageHint(u.model)
 			return nil
 		}
 		return func() tea.Msg {
@@ -974,24 +981,46 @@ func (u *ui) askKey(key tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func (u *ui) openModels() {
-	u.pick = &picker{kind: "model", title: "DeepSeek model", index: max(0, slices.Index(deepSeekModels, u.model))}
-	for _, model := range deepSeekModels {
-		item := menuItem{value: model}
-		if model == u.model {
-			item.description = "current"
+func (u *ui) openModels() tea.Cmd {
+	if u.api.provider.dynamic() {
+		u.openSetup(setupModel)
+		return u.loadModels()
+	}
+	u.pick = &picker{kind: "model", title: u.api.provider.name + " model · /provider for others"}
+	for i, m := range u.api.provider.models {
+		item := menuItem{value: m.id, description: m.note}
+		if m.id == u.model {
+			item.description += " · current"
+			u.pick.index = i
 		}
 		u.pick.items = append(u.pick.items, item)
 	}
+	return nil
+}
+
+// effortShown es el razonamiento que se usa de verdad con este modelo. Está
+// vacío si no se puede ajustar.
+func (u *ui) effortShown() string {
+	if len(u.api.info(u.model).efforts) == 0 {
+		return ""
+	}
+	return u.api.effort(u.model, u.agent.effort)
 }
 
 func (u *ui) openEffort() {
-	u.pick = &picker{kind: "effort", title: "Reasoning", index: slices.Index(effortLevels, u.agent.effort)}
-	for i, text := range []string{"No reasoning: faster and cheaper", "Light", "Recommended", "Maximum: slower and more expensive"} {
-		if effortLevels[i] == u.agent.effort {
+	efforts, current := u.api.info(u.model).efforts, u.effortShown()
+	if len(efforts) < 2 {
+		u.notice("The reasoning of " + u.model + " cannot be adjusted.")
+		return
+	}
+	texts := map[string]string{"off": "No reasoning: faster and cheaper", "low": "Light", "high": "Recommended", "max": "Maximum: slower and more expensive"}
+	u.pick = &picker{kind: "effort", title: "Reasoning", index: slices.Index(efforts, current)}
+	for _, effort := range efforts {
+		text := texts[effort]
+		if effort == current {
 			text += " · current"
 		}
-		u.pick.items = append(u.pick.items, menuItem{effortLevels[i], text})
+		u.pick.items = append(u.pick.items, menuItem{effort, text})
 	}
 }
 
@@ -1128,7 +1157,7 @@ func (u *ui) openConfig(index int) {
 	}
 	u.pick = &picker{kind: "config", title: "Preferences", index: index, items: []menuItem{
 		{"Model", u.model},
-		{"Reasoning", u.agent.effort},
+		{"Reasoning", orDefault(u.effortShown(), "not adjustable")},
 		{"Starting mode", u.config.Mode},
 		{"Theme", u.config.Theme},
 		{"Response language", u.config.Language},
@@ -1136,16 +1165,27 @@ func (u *ui) openConfig(index int) {
 	}}
 }
 
-func (u *ui) changeSetting(index int) {
+func (u *ui) changeSetting(index int) tea.Cmd {
 	next := func(values []string, current string) string {
 		return values[(slices.Index(values, current)+1)%len(values)]
 	}
 	switch index {
 	case 0:
-		u.model = next(deepSeekModels, u.model)
-		u.save("model", u.model)
+		if u.api.provider.dynamic() {
+			u.pick = nil
+			return u.openModels()
+		}
+		var models []string
+		for _, m := range u.api.provider.models {
+			models = append(models, m.id)
+		}
+		u.chooseModel(next(models, u.model))
 	case 1:
-		u.agent.effort = next(effortLevels, u.agent.effort)
+		efforts := u.api.info(u.model).efforts
+		if len(efforts) == 0 {
+			return nil
+		}
+		u.agent.effort = next(efforts, u.api.effort(u.model, u.agent.effort))
 		u.save("effort", u.agent.effort)
 	case 2:
 		// El modo automático permanente solo se activa editando el archivo.
@@ -1164,6 +1204,7 @@ func (u *ui) changeSetting(index int) {
 		u.save("sandbox", u.agent.sandbox)
 	}
 	u.openConfig(index)
+	return nil
 }
 
 func (u *ui) openPermissions() {
@@ -1285,8 +1326,7 @@ func (u *ui) pickKey(key tea.KeyMsg) tea.Cmd {
 		}
 	case "enter":
 		if p.kind == "config" {
-			u.changeSetting(p.index)
-			return nil
+			return u.changeSetting(p.index)
 		}
 		u.pick = nil
 		switch p.kind {
@@ -1300,12 +1340,11 @@ func (u *ui) pickKey(key tea.KeyMsg) tea.Cmd {
 			u.report("$ " + j.command + "\n" + orDefault(j.output(), "(no output)"))
 			return nil
 		case "model":
-			u.model = p.items[p.index].value
-			u.save("model", u.model)
+			u.chooseModel(p.items[p.index].value)
 			u.notice("Model: " + u.model)
 			return nil
 		case "effort":
-			u.agent.effort = effortLevels[p.index]
+			u.agent.effort = p.items[p.index].value
 			u.save("effort", u.agent.effort)
 			u.notice("Reasoning: " + u.agent.effort)
 			return nil
@@ -1387,7 +1426,7 @@ func (u *ui) compact(focus string) tea.Cmd {
 	session, model := &u.session, u.model
 	return tea.Batch(tick, func() tea.Msg {
 		defer close(over)
-		err := session.Memory.compact(ctx, u.client, chatEndpoint(), u.key, model, session.Messages, statusWriter{uiFrontend{u}}, compactOptions{
+		err := session.Memory.compact(ctx, u.client, u.api, model, session.Messages, statusWriter{uiFrontend{u}}, compactOptions{
 			force: true, focus: focus, record: func(t tokenUsage) { session.Usage.add(model, t, time.Now()) },
 		})
 		return compactMsg{err, ctx.Err() != nil}
@@ -1430,7 +1469,7 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 		u.printUser("/init")
 		return u.startTurn(initPrompt, "/init", "")
 	case "/model":
-		u.openModels()
+		return u.openModels()
 	case "/sessions", "/resume":
 		u.openSessions()
 	case "/new", "/clear":
@@ -1454,7 +1493,9 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 	case "/mcp":
 		u.openMCP(0)
 	case "/login":
-		u.openLogin()
+		return u.openLogin()
+	case "/provider":
+		u.openSetup(setupProvider)
 	case "/btw":
 		return u.askBtw(argument)
 	case "/buddy":
@@ -1498,6 +1539,7 @@ func (u *ui) useWorkspace(store sessionStore, workspace string) error {
 		next.perms.setMode(u.agent.perms.currentMode())
 	}
 	next.front, next.effort = uiFrontend{u}, u.agent.effort
+	next.api, next.model = u.api, u.model
 	next.language, next.jobs, next.hooks, next.mcp = u.agent.language, u.agent.jobs, u.agent.hooks, u.agent.mcp
 	u.agent, u.store = next, store
 	u.todoList, u.contextTokens, u.pastes = nil, 0, map[string]string{}
@@ -1563,7 +1605,7 @@ func (u *ui) welcome() string {
 		dir = filepath.Join("~", strings.TrimPrefix(dir, home))
 	}
 	text := styleBold.Render("DeepSeek CLI") + styleDim.Render(" v"+version) + "\n" +
-		styleDim.Render(terminalText(u.model)) + "\n" +
+		styleDim.Render(u.api.provider.name+" · "+terminalText(u.model)) + "\n" +
 		styleDim.Render(ansi.TruncateLeft(terminalText(dir), max(0, ansi.StringWidth(dir)-max(10, u.width-24)), "…")) + "\n\n" +
 		styleDim.Render("/help for commands")
 	if u.width < 50 {
@@ -1757,8 +1799,8 @@ func (u *ui) footer(width int) string {
 		left = styleWarn.Render("  " + terminalText(u.hint))
 	}
 	right := u.model
-	if u.agent.effort != "off" {
-		right += " " + u.agent.effort
+	if effort := u.effortShown(); effort != "" && effort != "off" {
+		right += " " + effort
 	}
 	if u.contextTokens >= 1000 {
 		right += fmt.Sprintf(" · %dk tokens", u.contextTokens/1000)

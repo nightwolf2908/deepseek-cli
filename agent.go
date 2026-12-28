@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,7 +54,7 @@ type agent struct {
 
 	mcp    *mcpHub
 	kind   *agentKind  // nil en el agente principal
-	url    string      // dirección de la API del turno en curso
+	api    *connection // servicio que responde
 	shared *sync.Mutex // protege la conversación guardada entre subagentes
 	asking *sync.Mutex // una pregunta al usuario cada vez
 
@@ -73,7 +72,7 @@ func newAgent(root string, sandbox bool) (*agent, error) {
 		seen: map[string]string{}, memory: &agentMemory{}, totals: &usageTotals{}, effort: defaultEffort, language: "auto", jobs: &jobList{},
 		beforeEdit: func([]plannedEdit) error { return nil },
 		checkpoint: func([]message) error { return nil }, afterHook: func(string, string) {},
-		mcp: &mcpHub{}, shared: &sync.Mutex{}, asking: &sync.Mutex{}, rejected: &atomic.Bool{},
+		mcp: &mcpHub{}, api: &connection{provider: providers[0], base: providers[0].base}, shared: &sync.Mutex{}, asking: &sync.Mutex{}, rejected: &atomic.Bool{},
 	}, nil
 }
 
@@ -130,11 +129,14 @@ func languageRule(language string) string {
 
 // respond ejecuta un turno completo. Siempre devuelve un historial válido para
 // la API, también cuando el turno se interrumpe.
-func (a *agent) respond(ctx context.Context, client *http.Client, url, key, model string, history []message) ([]message, error) {
+func (a *agent) respond(ctx context.Context, client *http.Client, api *connection, model string, history []message) ([]message, error) {
 	if err := a.checkpoint(history); err != nil {
 		return history, err
 	}
-	a.model, a.url = model, url
+	a.model, a.api = model, api
+	if err := api.discover(ctx, client, model); err != nil {
+		return history, err
+	}
 	record := func(u tokenUsage) {
 		a.charge(func(t *usageTotals) { t.add(model, u, time.Now()) })
 	}
@@ -142,7 +144,12 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		a.mcp.wait(ctx, mcpStartWait, func() { a.front.status("Connecting MCP servers") })
 	}
 	for range maxAgentSteps {
-		if err := a.memory.compact(ctx, client, url, key, model, history, statusWriter{a.front}, compactOptions{record: record}); err != nil {
+		tools := a.toolList()
+		options := compactOptions{record: record, overhead: len(a.systemMessage())}
+		for _, tool := range tools {
+			options.overhead += len(tool)
+		}
+		if err := a.memory.compact(ctx, client, api, model, history, statusWriter{a.front}, options); err != nil {
 			return history, err
 		}
 		if a.kind == nil {
@@ -153,12 +160,12 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 			a.setSide(newSideContext(system, history[a.memory.Through:], a.toolList(), 0))
 		}
 		messages := append([]message{{Role: "system", Content: system}}, history[a.memory.Through:]...)
-		res, err := a.request(ctx, client, url, key, model, messages)
+		res, err := requestChat(ctx, client, api, chatRequest{model: model, effort: a.effort, messages: messages, tools: tools, choice: "auto"}, statusWriter{a.front})
 		if err != nil {
 			return history, err
 		}
 		a.front.status("")
-		reply, err := readStream(res.Body, a.front.text, a.front.reasoning)
+		reply, err := api.read(res.Body, a.front.text, a.front.reasoning)
 		res.Body.Close()
 		a.front.textEnd()
 		record(reply.usage)
@@ -167,7 +174,7 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 		}
 		answer := reply.message
 		if err == nil && reply.finish != "stop" && reply.finish != "tool_calls" {
-			err = fmt.Errorf("DeepSeek cut the response short: %s", reply.finish)
+			err = fmt.Errorf("%s cut the response short: %s", api.provider.name, reply.finish)
 		}
 		if err != nil {
 			// El texto ya se mostró; las llamadas incompletas se descartan.
@@ -180,7 +187,7 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 			return history, err
 		}
 		if answer.Content == "" && len(answer.ToolCalls) == 0 {
-			return history, errors.New("DeepSeek returned an empty response")
+			return history, errors.New(api.provider.name + " returned an empty response")
 		}
 		history = append(history, answer)
 		if len(answer.ToolCalls) == 0 {
@@ -206,14 +213,14 @@ func (a *agent) respond(ctx context.Context, client *http.Client, url, key, mode
 				end++
 			}
 			if end > i {
-				if err := a.runAgents(ctx, client, key, answer.ToolCalls[i:end], history, first+i); err != nil {
+				if err := a.runAgents(ctx, client, answer.ToolCalls[i:end], history, first+i); err != nil {
 					return history, err
 				}
 				i = end - 1
 				continue
 			}
 			slot := &history[first+i]
-			err := a.execute(ctx, client, key, call, slot, func() error { return a.checkpoint(history) })
+			err := a.execute(ctx, client, call, slot, func() error { return a.checkpoint(history) })
 			if saveErr := a.checkpoint(history); saveErr != nil {
 				return history, saveErr
 			}
@@ -234,8 +241,8 @@ func (a *agent) charge(add func(*usageTotals)) {
 
 // execute escribe el resultado en slot. Solo devuelve un error cuando el turno
 // debe terminar; los fallos de una herramienta los recibe el modelo.
-func (a *agent) execute(ctx context.Context, client *http.Client, key string, call toolCall, slot *message, save func() error) error {
-	tool, err := a.prepare(client, key, call)
+func (a *agent) execute(ctx context.Context, client *http.Client, call toolCall, slot *message, save func() error) error {
+	tool, err := a.prepare(client, call)
 	if err != nil {
 		slot.Content = "Error: " + err.Error()
 		failed := action{title: call.Function.Name}
@@ -311,7 +318,7 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 	if result.text == "" {
 		result.text = "(no output)"
 	}
-	slot.Content, slot.Image = result.text, result.image
+	slot.Content, slot.Image = a.fitResult(result.text), result.image
 	if !result.failed {
 		comment := a.runHooks(ctx, hookAfterTool, call, tool.action, result.text)
 		note := a.refreshEdited(tool.action.files)
@@ -325,31 +332,30 @@ func (a *agent) execute(ctx context.Context, client *http.Client, key string, ca
 	return nil
 }
 
-func (a *agent) request(ctx context.Context, client *http.Client, url, key, model string, messages []message) (*http.Response, error) {
-	return requestChat(ctx, client, url, key, model, a.effort, messages, a.toolList(), "auto", statusWriter{a.front})
-}
-
-func requestChat(ctx context.Context, client *http.Client, url, key, model, effort string, messages []message, tools []json.RawMessage, toolChoice string, progress io.Writer) (*http.Response, error) {
-	send := func(thinking bool) (*http.Response, error) {
-		payload := map[string]any{
-			"model": model, "messages": completionMessages(model, messages, thinking), "tools": tools, "tool_choice": toolChoice,
-			"thinking": map[string]string{"type": "disabled"},
-			"stream":   true, "stream_options": map[string]bool{"include_usage": true},
-		}
-		if thinking {
-			payload["thinking"] = map[string]string{"type": "enabled"}
-			payload["reasoning_effort"] = effort
-		}
-		return requestAgent(ctx, client, url, key, progress, payload)
-	}
-	res, err := send(effort != "off")
+// requestChat inicia una respuesta con el historial y las herramientas.
+func requestChat(ctx context.Context, client *http.Client, api *connection, r chatRequest, progress io.Writer) (*http.Response, error) {
+	r.stream = true
+	res, err := requestAgent(ctx, client, api, progress, r)
 	var failure *apiHTTPError
-	if effort != "off" && errors.As(err, &failure) && failure.status == http.StatusBadRequest && strings.Contains(failure.detail, "reasoning_content") {
+	if api.provider.id == "deepseek" && r.effort != "off" && errors.As(err, &failure) && failure.status == http.StatusBadRequest && strings.Contains(failure.detail, "reasoning_content") {
 		// Conversaciones empezadas sin razonamiento: la API puede rechazarlas.
 		// Se repite sin él solo esta petición.
-		return send(false)
+		r.effort = "off"
+		return requestAgent(ctx, client, api, progress, r)
 	}
 	return res, err
+}
+
+// fitResult recorta un resultado que ocuparía demasiado en un modelo con poco
+// contexto.
+func (a *agent) fitResult(text string) string {
+	limit := a.api.info(a.model).window * 3 / 4 // la cuarta parte, a unos 3 bytes por token
+	if limit <= 0 || limit > maxToolText || len(text) <= limit {
+		return text
+	}
+	output := clippedOutput{limit: limit}
+	_, _ = output.Write([]byte(text))
+	return output.String()
 }
 
 type statusWriter struct{ front frontend }

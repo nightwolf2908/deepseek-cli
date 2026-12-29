@@ -38,12 +38,8 @@ func writePrivateFile(dir, path string, data []byte) error {
 }
 
 func run() error {
-	// Solo estas formas exactas: "mcp" también puede empezar una pregunta.
-	if args := os.Args[1:]; len(args) > 0 && args[0] == "mcp" && (len(args) == 1 || slices.Contains([]string{"add", "list", "remove"}, args[1])) {
-		return runMCPCommand(args[1:], os.Stdout)
-	}
-	if slices.Equal(os.Args[1:], []string{"doctor"}) {
-		return runDoctorCommand(os.Stdout)
+	if handled, err := runCommand(os.Args[1:], os.Stdout); handled {
+		return err
 	}
 	config, err := loadSettings()
 	if err != nil {

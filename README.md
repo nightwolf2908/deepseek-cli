@@ -422,6 +422,8 @@ deepseek mcp list
 deepseek mcp remove playwright
 ```
 
+Run `deepseek mcp --help` to see every form.
+
 - **Add only servers you trust.** They run on your real system, even with `-sandbox`, and their results are sent to the provider you chose.
 - Each tool asks for permission, except in auto mode or after "Don't ask again". Plan mode only allows tools that the server declares as read-only, and still asks.
 - Servers are saved under `mcpServers` in `~/.config/deepseek-cli/settings.json`, in the format other MCP clients use. Projects cannot add servers.

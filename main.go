@@ -55,7 +55,7 @@ func run() error {
 	}
 	providerName := flag.String("provider", config.Provider, "who runs the model: deepseek, kimi, qwen, ollama or custom")
 	model := flag.String("model", "", "model to use")
-	modeName := flag.String("mode", config.Mode, "permissions: "+strings.Join(modeNames[:], ", "))
+	modeName := flag.String("mode", config.Mode, "permissions: "+strings.Join(modeNames[:], ", ")+"; with a prompt or a pipe it starts in normal unless you choose another")
 	sandbox := flag.Bool("sandbox", config.Sandbox, "run commands with Bubblewrap, without network access")
 	effort := flag.String("effort", config.Effort, "reasoning effort: "+strings.Join(effortLevels, ", "))
 	var resumeLast, chooseSession bool
@@ -77,8 +77,7 @@ func run() error {
 		fmt.Println("deepseek", version)
 		return nil
 	}
-	mode, err := parseMode(*modeName)
-	if err != nil {
+	if _, err := parseMode(*modeName); err != nil {
 		return err
 	}
 	if !slices.Contains(effortLevels, *effort) {
@@ -97,6 +96,12 @@ func run() error {
 		prompt = strings.TrimSpace(prompt + "\n\n" + string(input))
 	}
 	interactive := stdinTTY && prompt == ""
+	modeChosen := false
+	flag.Visit(func(f *flag.Flag) { modeChosen = modeChosen || f.Name == "mode" })
+	mode, err := config.startMode(*modeName, modeChosen, interactive)
+	if err != nil {
+		return err
+	}
 	if !interactive && prompt == "" {
 		return errors.New("provide a prompt or pipe text into standard input")
 	}

@@ -1188,8 +1188,7 @@ func (u *ui) changeSetting(index int) tea.Cmd {
 		u.agent.effort = next(efforts, u.api.effort(u.model, u.agent.effort))
 		u.save("effort", u.agent.effort)
 	case 2:
-		// El modo automático permanente solo se activa editando el archivo.
-		u.config.Mode = next(modeNames[:modeAuto], u.config.Mode)
+		u.config.Mode = next(modeNames[:], u.config.Mode)
 		u.save("mode", u.config.Mode)
 	case 3:
 		u.config.Theme = next(themeNames, u.config.Theme)

@@ -26,10 +26,12 @@ type settings struct {
 	Models       map[string]string `json:"models"`       // último modelo usado en cada servicio
 	Addresses    map[string]string `json:"addresses"`    // direcciones distintas de la habitual
 	LocalContext int               `json:"localContext"` // tokens para los modelos propios
+
+	modeSaved bool // el modo está en el archivo, no es el inicial
 }
 
 func defaultSettings() settings {
-	return settings{Provider: providers[0].id, Model: providers[0].defaultModel(), Effort: defaultEffort, Mode: modeNames[0], Theme: themeNames[0], Language: "auto"}
+	return settings{Provider: providers[0].id, Model: providers[0].defaultModel(), Effort: defaultEffort, Mode: modeNames[modeAuto], Theme: themeNames[0], Language: "auto"}
 }
 
 func (s settings) validate() error {
@@ -61,6 +63,16 @@ func (s settings) modelFor(p *provider) string {
 	return orDefault(s.Models[p.id], p.defaultModel())
 }
 
+// startMode es el modo con que se empieza. El automático inicial es solo para
+// la interfaz: una pregunta suelta puede traer texto ajeno por una tubería y
+// nadie ve lo que hace, así que ahí hay que pedirlo con -mode o en el archivo.
+func (s settings) startMode(chosen string, explicit, interactive bool) (permissionMode, error) {
+	if !explicit && !s.modeSaved && !interactive {
+		return modeNormal, nil
+	}
+	return parseMode(chosen)
+}
+
 func settingsPath() (string, error) {
 	config, err := os.UserConfigDir()
 	return filepath.Join(config, "deepseek-cli", "settings.json"), err
@@ -77,7 +89,12 @@ func loadSettings() (settings, error) {
 		return s, nil
 	}
 	if err == nil {
+		initial := s.Mode
+		s.Mode = ""
 		err = json.Unmarshal(data, &s)
+		if s.modeSaved = s.Mode != ""; !s.modeSaved {
+			s.Mode = initial
+		}
 	}
 	// Nombres anteriores a la versión 0.5.
 	if name, ok := map[string]string{"oscuro": "dark", "claro": "light", "daltónico": "colorblind"}[s.Theme]; ok {

@@ -27,7 +27,7 @@ This is an independent project, not affiliated with DeepSeek or the other provid
 ## Features
 
 - **You choose the model.** DeepSeek, Kimi, Qwen, Ollama or any OpenAI-compatible server, and you can switch in the middle of a conversation.
-- **You stay in control.** It shows each diff or command and asks first. A plan mode researches without changing anything.
+- **You stay in control.** It shows each diff or command, and you choose whether it [asks first](#permissions). A plan mode researches without changing anything.
 - **Mistakes can be undone.** `/rewind` goes back to an earlier message and restores the files the agent edited.
 - **Conversations are saved.** Resume them later, or move them to another directory with `/cd`.
 - **It keeps working while you ask.** `/btw` answers a side question without interrupting the main task.
@@ -205,14 +205,14 @@ With a prompt or a pipe, the answer goes to standard output and tool activity go
 | `-continue`, `-c` | Resume the latest conversation in this directory. Also works with a prompt. |
 | `-resume`, `-r` | Open the menu of saved conversations. |
 | `-effort` | Reasoning: `off`, `low`, `high` (default) or `max`, if the model supports it. More reasoning is slower and costs more. |
-| `-mode` | Starting permissions: `normal`, `accept-edits`, `plan` or `auto`. |
+| `-mode` | Starting permissions: `auto` (default in the interface), `normal` (default with a prompt or a pipe), `accept-edits` or `plan`. |
 | `-sandbox` | Run commands with Bubblewrap: no network, and only the project is writable. |
 
 The interface fills the terminal, with the text box fixed at the bottom, and restores your previous screen when you quit.
 
 ## Permissions
 
-Commands run **on your real system**, with network access and access to your files. Before each action you see the command or the full diff and decide. Change mode with **Shift+Tab**:
+Commands run **on your real system**, with network access and access to your files. **The interface starts in auto mode, which runs commands and edits files without asking.** To review each command or diff first, change mode with **Shift+Tab**, or change the starting mode with `/config`:
 
 | Mode | Edits | Commands |
 | --- | --- | --- |
@@ -221,6 +221,7 @@ Commands run **on your real system**, with network access and access to your fil
 | Plan | Blocked until you approve the plan | Read-only queries |
 | Auto | Automatic | **Automatic** |
 
+- With a prompt or a pipe, such as `deepseek "Explain this"`, it starts in normal mode unless you use `-mode` or save a mode in your settings.
 - Simple queries inside the project, such as `ls`, `cat file` or `git status`, do not ask.
 - Editing sensitive paths (`.env`, `.git`, `.ssh`…) or paths outside the project always asks, even in auto mode. Reading them asks too, unless you choose not to be asked again. These protections do not limit what a command you approved can do.
 - "Don't ask again" saves the permission for that project in `~/.config/deepseek-cli/permissions.json`. Use `/permissions` to remove it.
@@ -443,7 +444,7 @@ The agent can leave servers and long processes running while it keeps working. I
   "provider": "deepseek",
   "model": "deepseek-flash",
   "effort": "high",
-  "mode": "normal",
+  "mode": "auto",
   "theme": "auto",
   "language": "auto",
   "sandbox": false,

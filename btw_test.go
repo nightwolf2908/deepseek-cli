@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestSideContextIsACopyWithPendingResults(t *testing.T) {
@@ -38,7 +39,7 @@ func TestBtwAsksWithoutToolsOrHistory(t *testing.T) {
 	u.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 	u.session.Messages = []message{{Role: "user", Content: "antes"}}
 	u.askBtw("¿qué es?")
-	side := u.side
+	side := u.sides[0]
 	used, err := askSide(t.Context(), proxy.Client(), u.api, u.model, a.effort, u.idleSide(), side.question, func(text string) { u.Update(btwTextMsg{side.id, text}) })
 	u.Update(btwDoneMsg{side.id, u.model, used, err})
 	if err != nil || side.answer != "respuesta" || side.busy {
@@ -58,45 +59,160 @@ func TestBtwAsksWithoutToolsOrHistory(t *testing.T) {
 	}
 }
 
-func TestClosingBtwKeepsWhatArrived(t *testing.T) {
+func sideUI(t *testing.T, width, height int) *ui {
+	t.Helper()
 	a, _ := testAgent(t)
 	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, &connection{provider: providers[0], base: providers[0].base}, "deepseek-flash", defaultSettings(), true)
-	u.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
-	canceled := false
-	u.side, u.sideOpen, u.sideID = &btw{id: 1, busy: true, answer: "a medias", cancel: func() { canceled = true }}, true, 1
-	u.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	u.Update(btwDoneMsg{id: 1, err: context.Canceled})
+	u.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return u
+}
+
+func press(u *ui, keys ...tea.KeyType) {
+	for _, key := range keys {
+		u.Update(tea.KeyMsg{Type: key})
+	}
+}
+
+func TestBtwRemembersEarlierQuestions(t *testing.T) {
+	sides := []*btw{
+		{question: "vieja", answer: strings.Repeat("x", maxSideText)},
+		{question: "uno", answer: "1"}, {question: "falló", answer: "a", err: context.Canceled},
+		{question: "en curso", answer: "b", busy: true}, {question: "dos", answer: "2"},
+	}
+	base := &sideContext{messages: []message{{Role: "system"}, {Role: "user", Content: "principal"}}}
+	got := base.withEarlier(sides).messages
+	if len(got) != 6 || len(base.messages) != 2 || got[2].Role != "user" || !strings.HasSuffix(got[2].Content, "uno") || got[3].Role != "assistant" || got[3].Content != "1" || got[5].Content != "2" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestBtwDoesNotBlockTheChat(t *testing.T) {
+	u := sideUI(t, 100, 30)
+	u.sides, u.sideOpen, u.sideAt = []*btw{{id: 1, question: "primera", answer: "respuesta uno"}, {id: 2, question: "segunda", busy: true, cancel: func() {}}}, true, 1
+	u.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hola q")})
+	view := u.View()
+	first := strings.Split(view, "\n")[0]
+	if u.input.Value() != "hola q" || !strings.Contains(view, "primera") || !strings.Contains(first, "/btw") || !strings.HasSuffix(first, "╮\x1b[0m") && !strings.HasSuffix(first, "╮") {
+		t.Fatalf("%q\n%s", u.input.Value(), view)
+	}
+	press(u, tea.KeyShiftLeft)
+	if !strings.Contains(u.View(), "respuesta uno") {
+		t.Error(u.View())
+	}
+	// Esc cierra la caja sin cortar la respuesta ni borrar lo escrito.
+	press(u, tea.KeyEsc)
+	u.Update(btwTextMsg{2, "llegó"})
+	u.Update(btwDoneMsg{id: 2})
+	if u.sideOpen || u.input.Value() != "hola q" || !strings.Contains(u.View(), "side answer is ready") {
+		t.Error(u.View())
+	}
 	u.askBtw("")
+	if view := u.View(); !strings.Contains(view, "llegó") || !strings.Contains(view, "primera") {
+		t.Error(view)
+	}
+	u.slash("/new", "")
+	if len(u.sides) != 0 || u.sideOpen {
+		t.Error("/new no olvidó las preguntas aparte")
+	}
+}
+
+func TestStoppingBtwKeepsWhatArrived(t *testing.T) {
+	u := sideUI(t, 60, 20)
+	canceled := false
+	u.sides, u.sideOpen = []*btw{{id: 1, question: "q", busy: true, answer: "a medias", cancel: func() { canceled = true }}}, true
+	press(u, tea.KeyCtrlC)
+	u.Update(btwDoneMsg{id: 1, err: context.Canceled})
 	if view := u.View(); !canceled || !strings.Contains(view, "a medias") || !strings.Contains(view, "Interrupted.") {
 		t.Error(view)
 	}
-	u.side = &btw{id: 2, busy: true, cancel: func() {}}
-	u.closeBtw()
-	if u.side != nil {
+	u.sides = []*btw{{id: 2, question: "q", busy: true, cancel: func() {}}}
+	press(u, tea.KeyCtrlC)
+	if len(u.sides) != 0 || u.sideOpen {
 		t.Error("guardó una respuesta vacía")
 	}
 }
 
-func TestBtwPanelFitsAndScrolls(t *testing.T) {
-	a, _ := testAgent(t)
-	u := newUI(a, sessionStore{dir: t.TempDir(), workspace: a.root}, http.DefaultClient, &connection{provider: providers[0], base: providers[0].base}, "deepseek-flash", defaultSettings(), true)
-	u.side, u.sideOpen = &btw{question: strings.Repeat("larga ", 60), answer: strings.Repeat("- línea\n", 50) + "- final"}, true
-	for _, size := range [][2]int{{100, 40}, {40, 14}, {20, 8}} {
+func TestBtwBoxFitsAndScrolls(t *testing.T) {
+	u := sideUI(t, 100, 40)
+	for range 8 {
+		u.sides = append(u.sides, &btw{question: strings.Repeat("larga 日本 ", 60), answer: strings.Repeat("- línea\n", 50) + "- final"})
+	}
+	u.sideOpen, u.sideAt = true, 7
+	for _, size := range [][2]int{{200, 50}, {100, 40}, {71, 18}, {40, 14}, {30, 10}, {20, 9}, {20, 8}} {
 		u.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		if lines := strings.Count(u.View(), "\n") + 1; lines != size[1] {
-			t.Errorf("%v: %d líneas", size, lines)
+		lines := strings.Split(u.View(), "\n")
+		if len(lines) != size[1] {
+			t.Errorf("%v: %d líneas", size, len(lines))
+		}
+		for i, line := range lines[:u.sideHeight] {
+			if width := ansi.StringWidth(line); width != size[0] {
+				t.Errorf("%v: la línea %d mide %d", size, i, width)
+			}
 		}
 	}
+	u.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	u.View()
+	u.Update(tea.MouseMsg{X: 90, Y: 5, Button: tea.MouseButtonWheelDown})
+	if u.sides[7].top != 3 || !u.screen.follow {
+		t.Error("la rueda no movió solo la caja")
+	}
+	u.Update(tea.MouseMsg{X: 90, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if u.screen.selecting {
+		t.Error("el clic seleccionó el texto de detrás")
+	}
 	for range 60 {
-		u.Update(tea.KeyMsg{Type: tea.KeyDown})
+		press(u, tea.KeyShiftDown)
 	}
 	if !strings.Contains(u.View(), "final") {
 		t.Error(u.View())
 	}
-	u.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
-	// Una pregunta de permiso tiene prioridad sobre el panel.
+	// Una pregunta de permiso tiene prioridad sobre la caja.
 	u.Update(askMsg{action{kind: actionCommand, title: "Bash(x)"}, make(chan decision, 1)})
-	if !strings.Contains(u.View(), "Run this command?") {
-		t.Error("el panel tapa la pregunta")
+	if view := u.View(); !strings.Contains(view, "Run this command?") || strings.Contains(view, "final") {
+		t.Error("la caja tapa la conversación al pedir permiso")
+	}
+}
+
+func TestWorkingLineCountsTokens(t *testing.T) {
+	u := sideUI(t, 100, 30)
+	u.startWorking()
+	if line := u.workingLine(); strings.Contains(line, "tokens") {
+		t.Error(line)
+	}
+	u.Update(reasoningMsg(strings.Repeat("ñ", 100)))
+	if line := u.workingLine(); !strings.Contains(line, "↓ 30 tokens") {
+		t.Error(line)
+	}
+	u.Update(usageMsg{Prompt: 9000, Completion: 1000})
+	u.Update(textMsg(strings.Repeat("a", 800)))
+	if line := u.workingLine(); !strings.Contains(line, "↓ 1.2k tokens") {
+		t.Error(line)
+	}
+	u.startWorking()
+	if line := u.workingLine(); strings.Contains(line, "tokens") {
+		t.Error("no empezó de cero:", line)
+	}
+}
+
+func TestBtwAloneOpensTheBox(t *testing.T) {
+	u := sideUI(t, 100, 30)
+	u.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/btw")})
+	press(u, tea.KeyEnter)
+	if view := u.View(); !u.sideOpen || u.input.Value() != "" || !strings.Contains(view, "/btw your question") {
+		t.Fatal(view)
+	}
+	press(u, tea.KeyShiftLeft, tea.KeyShiftRight, tea.KeyShiftDown, tea.KeyCtrlY)
+	u.Update(tea.WindowSizeMsg{Width: 20, Height: 8})
+	u.View()
+	press(u, tea.KeyEsc)
+	if u.sideOpen {
+		t.Error("esc no la cerró")
+	}
+	u.sides = []*btw{{question: "anterior", answer: "respuesta"}}
+	u.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	u.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/btw")})
+	press(u, tea.KeyEnter)
+	if view := u.View(); !strings.Contains(view, "anterior") || strings.Contains(view, "/btw your question") {
+		t.Error(view)
 	}
 }

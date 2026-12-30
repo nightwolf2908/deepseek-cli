@@ -234,7 +234,7 @@ Messages, files that are read and command results are sent to the provider you c
 | --- | --- |
 | `Enter` | Send. While it is working, the message is queued. |
 | `Ctrl+J`, `Alt+Enter`, or `\` and `Enter` | New line. |
-| `Esc` | Interrupt the turn. Twice while idle clears the text or, if it is empty, opens `/rewind`. |
+| `Esc` | Close the `/btw` box, or interrupt the turn. Twice while idle clears the text or, if it is empty, opens `/rewind`. |
 | `↑ / ↓` | Browse previous messages. |
 | `@file` | Mention a project file. |
 | `!command` | Run a command yourself. The agent sees the result with your next message. |
@@ -284,7 +284,19 @@ While the agent works, `/btw` lets you ask something else without interrupting i
 /btw what does the function you just changed do?
 ```
 
-The answer appears in a panel above the text box and the main task continues. It knows the conversation up to that moment, but it cannot use tools or change anything, and it is not added to the conversation. Close it with `Esc`; `/btw` without a question shows the last answer again. It uses tokens, which `/cost` includes.
+The answer appears in a box in the top right corner. The main task continues, and you can keep typing and sending messages with the box open.
+
+It knows the conversation up to that moment and your earlier side questions, so you can ask a follow-up with another `/btw`. It cannot use tools or change anything, and it is not added to the main conversation. It uses tokens, which `/cost` includes.
+
+| Key | What it does in the box |
+| --- | --- |
+| `Shift+↑ / ↓`, or the wheel over the box | Scroll the answer. |
+| `Shift+← / →` | See earlier or later side questions. |
+| `Ctrl+Y` | Copy the answer. |
+| `Esc` | Close the box. An unfinished answer continues, and it tells you when it is ready. |
+| `Ctrl+C` | Stop an unfinished answer. |
+
+`/btw` without a question opens the box, with your last question if there is one. It remembers the last 20 questions until you quit, use `/new` or resume another conversation. In a narrow terminal the box uses the full width, and it hides while the agent asks for permission.
 
 ### Changing directory
 
@@ -314,6 +326,8 @@ Its lines are built into the program: it uses no tokens and sends nothing. It is
 `/rewind` restores the files the agent changed with its editing tools. **It does not undo what commands did** (`rm`, `git`, installers…), and it leaves alone files that changed later in some other way. The originals are stored with the conversation and deleted with it. It does not replace Git.
 
 ### Cost
+
+While it works, the line above the text box shows the tokens it has generated in that turn, such as `↓ 1.2k tokens`. It is an estimate until each reply ends, and it does not include subagents.
 
 `/cost` is an estimate based on the prices published in December 2026, including DeepSeek's double rate at peak hours. For Qwen it uses the Singapore prices without the cache discount, so the real cost can be lower. Local models are free. The official figure is in your account with each provider.
 

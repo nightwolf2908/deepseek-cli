@@ -60,6 +60,8 @@ Shortcuts
   @file              Mention a project file
   !command           Run a command yourself
   /btw question      Ask something else while it keeps working
+  /btw               Open the box with your side questions
+  shift+arrows       In the /btw box: scroll, or see other questions; ctrl+y copies
   wheel · pgup/pgdn  Scroll the conversation; ctrl+end goes to the end
   drag               Select and copy text with the mouse
   ctrl+o             Show or hide full output and reasoning
@@ -195,9 +197,13 @@ type ui struct {
 	thinkingSince time.Time
 	todoList      []todoItem
 	agents        []agentRow // subagentes en marcha
-	side          *btw       // última pregunta aparte
+	sides         []*btw     // preguntas aparte, de la más antigua a la más nueva
+	sideAt        int        // la que se ve en la caja
 	sideOpen      bool
 	sideID        int
+	sideWidth     int // tamaño de la caja dibujada; 0 si no se ve
+	sideHeight    int
+	sideMD        markdownRenderer
 	pet           *buddy // nil si aún no ha nacido
 	lastKey       time.Time
 	setup         *setup // bienvenida o cambio de clave; nil si no se muestra
@@ -207,6 +213,8 @@ type ui struct {
 	working       bool
 	started       time.Time
 	ticks         int
+	turnTokens    int // generados en este turno, según el servicio
+	streamed      int // caracteres recibidos que el servicio aún no ha contado
 	tickID        int
 	cancel        context.CancelFunc
 	turnOver      chan struct{}
@@ -273,9 +281,7 @@ func (u *ui) Init() tea.Cmd {
 
 // shutdown espera a que el turno guarde su estado antes de salir.
 func (u *ui) shutdown() {
-	if u.side != nil && u.side.busy {
-		u.side.cancel()
-	}
+	u.clearSides()
 	if u.cancel != nil {
 		u.cancel()
 	}
@@ -319,6 +325,9 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		if u.setup != nil {
 			return nil
 		}
+		if u.btwMouse(msg) {
+			return nil
+		}
 		return u.screen.mouse(msg)
 	case copiedMsg:
 		u.hint = "Text copied"
@@ -335,9 +344,11 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 			u.thinkingSince = time.Now()
 		}
 		u.thought += string(msg)
+		u.streamed += utf8.RuneCountInString(string(msg))
 	case textMsg:
 		u.finishThought()
 		u.live += string(msg)
+		u.streamed += utf8.RuneCountInString(string(msg))
 		ready, rest := splitMarkdown(u.live)
 		if strings.TrimSpace(ready) != "" {
 			u.printAnswer(ready)
@@ -378,12 +389,12 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 			u.openMCP(u.pick.index)
 		}
 	case btwTickMsg:
-		if u.side != nil && u.side.busy && u.side.id == int(msg) {
-			return btwTick(u.side.id)
+		if side := u.sideByID(int(msg)); side != nil && side.busy {
+			return btwTick(side.id)
 		}
 	case btwTextMsg:
-		if u.side != nil && u.side.id == msg.id {
-			u.side.answer += msg.text
+		if side := u.sideByID(msg.id); side != nil && side.busy {
+			side.answer += msg.text
 		}
 	case btwDoneMsg:
 		u.finishBtw(msg)
@@ -401,6 +412,7 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		u.todoList = msg
 	case usageMsg:
 		u.contextTokens = msg.Prompt + msg.Completion
+		u.turnTokens, u.streamed = u.turnTokens+msg.Completion, 0
 	case noticeMsg:
 		u.styled(styleWarn, string(msg))
 	case statusMsg:
@@ -518,7 +530,7 @@ func (u *ui) startWorking() (context.Context, tea.Cmd) {
 	u.agent.setSide(u.idleSide()) // hasta que el agente dé su primer paso
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel, u.working, u.started, u.ticks = cancel, true, time.Now(), 0
-	u.status, u.hint = "", ""
+	u.status, u.hint, u.turnTokens, u.streamed = "", "", 0, 0
 	u.tickID++
 	return ctx, u.tick()
 }
@@ -618,9 +630,10 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		return u.interruptOrQuit()
 	}
 	u.hint, u.screen.marked = "", false
-	if u.sideOpen && u.asking == nil {
-		u.btwKey(key)
-		return nil
+	if side := u.sideShown(); side != nil {
+		if cmd, handled := u.btwKey(side, key.String()); handled {
+			return cmd
+		}
 	}
 	switch key.String() {
 	case "pgup":
@@ -655,6 +668,8 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 		switch {
 		case len(menu) > 0:
 			u.menuHidden = true
+		case u.sideOpen:
+			u.sideOpen = false // si aún responde, sigue; /btw la vuelve a mostrar
 		case u.working:
 			u.cancel()
 			u.status = "Interrupting"
@@ -694,7 +709,7 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 			if u.completeDirectory(name, selected) {
 				return nil
 			}
-			if selected.value == "/btw" || selected.value == "/cd" {
+			if selected.value == "/cd" || selected.value == "/btw" && name == "tab" {
 				u.setInput(selected.value + " ")
 				u.menuHidden = selected.value == "/btw"
 				return nil
@@ -783,9 +798,10 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 }
 
 func (u *ui) interruptOrQuit() tea.Cmd {
+	side := u.sideShown()
 	switch {
-	case u.sideOpen && u.asking == nil:
-		u.closeBtw()
+	case side != nil && side.busy:
+		u.stopBtw(side)
 	case u.pick != nil:
 		u.pick = nil
 	case u.working:
@@ -891,7 +907,7 @@ func (u *ui) mention() (string, bool) {
 }
 
 func (u *ui) menu() []menuItem {
-	if u.menuHidden || u.asking != nil || u.pick != nil || u.sideOpen {
+	if u.menuHidden || u.asking != nil || u.pick != nil {
 		return nil
 	}
 	var items []menuItem
@@ -1139,7 +1155,10 @@ func (u *ui) useTheme(name string) {
 	dark := name == "dark" || name != "light" && u.dark
 	lipgloss.SetHasDarkBackground(dark)
 	applyTheme(name)
-	u.md = markdownRenderer{dark: dark}
+	u.md, u.sideMD = markdownRenderer{dark: dark}, markdownRenderer{dark: dark}
+	for _, side := range u.sides {
+		side.drawn = nil
+	}
 	u.input.FocusedStyle.Prompt, u.input.FocusedStyle.Placeholder = styleMain, styleDim
 	u.screen.redraw()
 }
@@ -1477,6 +1496,7 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 			return nil
 		}
 		u.session = savedSession{}
+		u.clearSides()
 		u.screen.clear()
 		u.print(u.welcome)
 		return u.loadFiles()
@@ -1557,6 +1577,7 @@ func (u *ui) resume(entry sessionEntry) error {
 		return err
 	}
 	u.session, u.contextTokens = saved, saved.Context
+	u.clearSides()
 	u.showConversation()
 	u.notice(fmt.Sprintf("Resumed: %s · %s", shortSessionTitle(saved.Title), saved.Workspace))
 	if saved.Pending {
@@ -1635,7 +1656,8 @@ func (u *ui) View() string {
 	activity = activity[:min(len(activity), max(0, u.height-len(bottom)-3))]
 	bottom = append(activity, bottom...)
 	bottom = bottom[max(0, len(bottom)-u.height+1):]
-	return u.screen.view(live, u.width, u.height-len(bottom)) + "\n" + strings.Join(bottom, "\n")
+	area := u.height - len(bottom)
+	return u.withBtw(u.screen.view(live, u.width, area), area) + "\n" + strings.Join(bottom, "\n")
 }
 
 func (u *ui) activityView() []string {
@@ -1673,6 +1695,19 @@ func (u *ui) activityView() []string {
 	return rows
 }
 
+// tokensShown son los tokens generados en este turno. Los que aún no ha contado
+// el servicio se estiman: unos 3 por cada 10 caracteres.
+func (u *ui) tokensShown() string {
+	switch n := u.turnTokens + (u.streamed*3+9)/10; {
+	case n == 0:
+		return ""
+	case n < 1000:
+		return fmt.Sprintf("↓ %d tokens · ", n)
+	default:
+		return fmt.Sprintf("↓ %.1fk tokens · ", float64(n)/1000)
+	}
+}
+
 func (u *ui) workingLine() string {
 	frames := []string{"∙", "•", "●", "•"}
 	elapsed := time.Since(u.started)
@@ -1688,7 +1723,7 @@ func (u *ui) workingLine() string {
 	if u.status != "" {
 		label = terminalText(u.status)
 	}
-	line := styleMain.Render(frames[u.ticks/2%len(frames)]+" "+label+"…") + styleDim.Render(fmt.Sprintf(" (%ds · esc to interrupt)", int(elapsed.Seconds())))
+	line := styleMain.Render(frames[u.ticks/2%len(frames)]+" "+label+"…") + styleDim.Render(fmt.Sprintf(" (%ds · %sesc to interrupt)", int(elapsed.Seconds()), u.tokensShown()))
 	return ansi.Truncate(line, u.width-1, "…")
 }
 
@@ -1730,9 +1765,6 @@ func (u *ui) bottomView() string {
 			}
 		}
 		return strings.Join(lines, "\n")
-	}
-	if u.sideOpen {
-		return u.btwView()
 	}
 	if u.pick != nil {
 		lines := append([]string{"", rule, styleBold.Render("  " + u.pick.title)}, u.rows(u.pick.items, u.pick.index, limit)...)

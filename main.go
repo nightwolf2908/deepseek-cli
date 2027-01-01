@@ -19,7 +19,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.11.0"
+const version = "0.12.0"
 
 func writePrivateFile(dir, path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -198,7 +198,7 @@ func run() error {
 		ui.showConversation()
 		ui.openSessions()
 	}
-	program := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	program := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus())
 	ui.send = program.Send
 	assistant.mcp.start(func(s *mcpServer) { program.Send(mcpMsg{s}) })
 	// Si se cierra la ventana, hay que salir por la vía normal para detener

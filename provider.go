@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -415,30 +416,81 @@ func (c *connection) check(ctx context.Context, client *http.Client) (base strin
 }
 
 func (c *connection) checkBase(ctx context.Context, client *http.Client) (funded bool, err error) {
-	var balance struct {
-		Available *bool `json:"is_available"`
-		Data      struct {
-			Available *float64 `json:"available_balance"`
-		} `json:"data"`
-	}
-	switch c.provider.id {
-	case "deepseek":
-		err = c.get(ctx, client, c.base+"/user/balance", &balance)
-	case "kimi":
-		err = c.get(ctx, client, c.base+"/users/me/balance", &balance)
-	default:
+	if c.provider.id != "deepseek" && c.provider.id != "kimi" {
 		// Qwen no publica cómo consultar el saldo.
 		_, err = c.list(ctx, client)
 		return true, err
 	}
+	funded, _, err = c.balance(ctx, client)
+	return funded, err
+}
+
+// balance consulta el saldo de la cuenta, sin gastar tokens. Los importes
+// quedan vacíos si el servidor no los da.
+func (c *connection) balance(ctx context.Context, client *http.Client) (funded bool, amounts []string, err error) {
+	var reply struct {
+		Available *bool `json:"is_available"`
+		Infos     []struct {
+			Currency string `json:"currency"`
+			Total    any    `json:"total_balance"` // DeepSeek lo envía como texto
+		} `json:"balance_infos"`
+		Data struct {
+			Available *float64 `json:"available_balance"`
+		} `json:"data"`
+	}
+	path := "/user/balance"
+	if c.provider.id == "kimi" {
+		path = "/users/me/balance"
+	}
+	err = c.get(ctx, client, c.base+path, &reply)
 	var failure *apiHTTPError
 	if errors.As(err, &failure) && failure.status == http.StatusNotFound {
-		return true, nil // servidor compatible sin consulta de saldo
+		return true, nil, nil // servidor compatible sin consulta de saldo
 	}
-	if balance.Data.Available != nil {
-		return *balance.Data.Available > 0, err
+	if reply.Data.Available != nil {
+		return *reply.Data.Available > 0, []string{money(*reply.Data.Available, "USD")}, err
 	}
-	return balance.Available == nil || *balance.Available, err
+	for _, info := range reply.Infos {
+		if total, parseErr := strconv.ParseFloat(fmt.Sprint(info.Total), 64); parseErr == nil {
+			amounts = append(amounts, money(total, info.Currency))
+		}
+	}
+	return reply.Available == nil || *reply.Available, amounts, err
+}
+
+func money(amount float64, currency string) string {
+	symbol := map[string]string{"USD": "$", "CNY": "¥"}[currency]
+	return strings.TrimSpace(fmt.Sprintf("%s%.2f %s", symbol, amount, currency))
+}
+
+// balanceText explica el saldo para /cost.
+func (c *connection) balanceText(ctx context.Context, client *http.Client) string {
+	switch c.provider.id {
+	case "deepseek", "kimi":
+	case "qwen":
+		return "Qwen does not offer a way to check it; see " + c.provider.topUpPage
+	case "ollama":
+		return "not needed with Ollama"
+	default:
+		return "not available with this server"
+	}
+	if !c.ready() {
+		return "there is no API key yet; use /login"
+	}
+	funded, amounts, err := c.balance(ctx, client)
+	switch {
+	case rejectedKey(err):
+		return "the key was rejected; use /login"
+	case err != nil:
+		return "could not check it: " + excerpt(err.Error(), 120)
+	case len(amounts) == 0:
+		return "not available with this server"
+	}
+	text := strings.Join(amounts, " + ") + " (the whole account)"
+	if !funded {
+		text += "; add credit at " + c.provider.topUpPage
+	}
+	return text
 }
 
 // list pregunta al servidor qué modelos tiene.

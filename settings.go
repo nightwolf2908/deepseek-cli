@@ -21,6 +21,7 @@ type settings struct {
 	Theme    string `json:"theme"`
 	Language string `json:"language"`
 	Sandbox  bool   `json:"sandbox"`
+	Recap    bool   `json:"recap"` // resumir al volver, sin pedirlo
 
 	Provider     string            `json:"provider"`
 	Models       map[string]string `json:"models"`       // último modelo usado en cada servicio
@@ -31,7 +32,7 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{Provider: providers[0].id, Model: providers[0].defaultModel(), Effort: defaultEffort, Mode: modeNames[modeAuto], Theme: themeNames[0], Language: "auto"}
+	return settings{Provider: providers[0].id, Model: providers[0].defaultModel(), Effort: defaultEffort, Mode: modeNames[modeAuto], Theme: themeNames[0], Language: "auto", Recap: true}
 }
 
 func (s settings) validate() error {

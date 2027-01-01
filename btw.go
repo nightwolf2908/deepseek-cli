@@ -84,8 +84,8 @@ func (side *sideContext) withEarlier(sides []*btw) *sideContext {
 
 // askSide responde sin herramientas. Envía las mismas definiciones que el
 // agente para que el servicio pueda aprovechar la caché de la conversación.
-func askSide(ctx context.Context, client *http.Client, api *connection, model, effort string, side *sideContext, question string, onText func(string)) (tokenUsage, error) {
-	messages := append(slices.Clip(side.messages), message{Role: "user", Content: sidePrompt + question})
+func askSide(ctx context.Context, client *http.Client, api *connection, model, effort string, side *sideContext, prompt string, onText func(string)) (tokenUsage, error) {
+	messages := append(slices.Clip(side.messages), message{Role: "user", Content: prompt})
 	if effort != "off" {
 		effort = "low" // se espera una respuesta rápida
 	}
@@ -162,7 +162,7 @@ func (u *ui) askBtw(question string) tea.Cmd {
 	u.sideOpen, u.sideAt = true, len(u.sides)-1
 	return tea.Batch(btwTick(id), func() tea.Msg {
 		defer cancel()
-		used, err := askSide(ctx, client, api, model, effort, side, question, func(text string) { send(btwTextMsg{id, text}) })
+		used, err := askSide(ctx, client, api, model, effort, side, sidePrompt+question, func(text string) { send(btwTextMsg{id, text}) })
 		return btwDoneMsg{id, model, used, err}
 	})
 }
@@ -211,6 +211,7 @@ func (u *ui) stopBtw(side *btw) {
 	}
 }
 
+// clearSides olvida lo que se preguntó aparte al dejar una conversación.
 func (u *ui) clearSides() {
 	for _, side := range u.sides {
 		if side.busy {
@@ -218,20 +219,26 @@ func (u *ui) clearSides() {
 		}
 	}
 	u.sides, u.sideAt, u.sideOpen = nil, 0, false
+	u.resetRecap()
 }
 
 func (u *ui) finishBtw(msg btwDoneMsg) {
 	// Se cobra aunque se haya interrumpido.
-	u.agent.shared.Lock()
-	u.session.Usage.add(msg.model, msg.usage, time.Now())
-	u.agent.shared.Unlock()
+	u.chargeSide(msg.model, msg.usage)
 	if side := u.sideByID(msg.id); side != nil && (side.busy || msg.err == nil) {
 		side.busy, side.err = false, msg.err
 		if !u.sideOpen {
 			u.hint = "The side answer is ready · /btw to read it"
 		}
 	}
-	if !u.working && u.session.ID != "" && msg.usage.Prompt > 0 {
+}
+
+// chargeSide anota lo que gastó una petición que no es de la conversación.
+func (u *ui) chargeSide(model string, usage tokenUsage) {
+	u.agent.shared.Lock()
+	u.session.Usage.add(model, usage, time.Now())
+	u.agent.shared.Unlock()
+	if !u.working && u.session.ID != "" && usage.Prompt > 0 {
 		if err := u.store.save(&u.session); err != nil {
 			u.failure(err)
 		}

@@ -78,13 +78,14 @@ func (t *usageTotals) add(model string, u tokenUsage, at time.Time) {
 	t.USD += cost
 }
 
-func (t usageTotals) report() string {
+func (t usageTotals) report(balance string) string {
 	if t.Requests == 0 && t.Searches == 0 {
-		return "There is no usage in this conversation yet."
+		return "There is no usage in this conversation yet.\n\n  Account balance     " + balance
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "Usage in this conversation\n\n")
 	fmt.Fprintf(&out, "  Estimated cost      $%.4f USD\n", t.USD)
+	fmt.Fprintf(&out, "  Account balance     %s\n", balance)
 	fmt.Fprintf(&out, "  New input           %s tokens\n", thousands(t.CacheMiss))
 	fmt.Fprintf(&out, "  Cached input        %s tokens\n", thousands(t.CacheHit))
 	fmt.Fprintf(&out, "  Output              %s tokens\n", thousands(t.Output))
@@ -92,7 +93,7 @@ func (t usageTotals) report() string {
 	if t.Searches > 0 {
 		fmt.Fprintf(&out, "  Web requests        %d\n", t.Searches)
 	}
-	out.WriteString("\nBased on the prices published in December 2026. Interrupted responses are not included.")
+	out.WriteString("\nThe cost is based on the prices published in December 2026. Interrupted responses are not included.")
 	if t.Unpriced {
 		out.WriteString("\nThe cost of a model without a known price is missing.")
 	}

@@ -30,7 +30,9 @@ This is an independent project, not affiliated with DeepSeek or the other provid
 - **You stay in control.** It shows each diff or command, and you choose whether it [asks first](#permissions). A plan mode researches without changing anything.
 - **Mistakes can be undone.** `/rewind` goes back to an earlier message and restores the files the agent edited.
 - **Conversations are saved.** Resume them later, or move them to another directory with `/cd`.
-- **It keeps working while you ask.** `/btw` answers a side question without interrupting the main task.
+- **It keeps working while you ask.** `/btw` answers a side question in its own box, without interrupting the main task.
+- **You know where you left off.** Come back after a few minutes and find a short [recap](#session-recap) of what was done and what comes next. You can turn it off.
+- **You know what you spend.** See the tokens while it works, and the estimated cost and your account balance with [`/cost`](#cost).
 - **You can extend it** with custom commands, skills, hooks, subagents and MCP servers.
 
 ## Installation
@@ -266,7 +268,8 @@ Messages, files that are read and command results are sent to the provider you c
 | `/btw <question>` | Ask a side question while it keeps working. |
 | `/compact [what to keep]` | Summarize the conversation to free context. |
 | `/context` | Show how much context is in use and by what. |
-| `/cost` | Show tokens and estimated cost. |
+| `/cost` | Show tokens, estimated cost and the balance of your account. |
+| `/recap` | Summarize what was done and what comes next. `/recap off` stops the automatic ones. |
 | `/init` | Analyze the project and create `DEEPSEEK.md`. |
 | `/continue` | Continue an unfinished turn. |
 | `/buddy` | Hatch a companion that lives next to the text box. |
@@ -298,6 +301,12 @@ It knows the conversation up to that moment and your earlier side questions, so 
 
 `/btw` without a question opens the box, with your last question if there is one. It remembers the last 20 questions until you quit, use `/new` or resume another conversation. In a narrow terminal the box uses the full width, and it hides while the agent asks for permission.
 
+### Session recap
+
+If you switch to another window for about three minutes, the agent writes one or two sentences about what was done and what comes next, so you can pick up where you left off. It does so only after three or more messages, and at most once until you send another one. Your terminal has to report when it loses focus; in tmux, use `set -g focus-events on`.
+
+Each recap uses tokens, which `/cost` includes. Turn the automatic ones off with `/recap off` or in `/config`; your choice is saved. `/recap` writes one whenever you ask.
+
 ### Changing directory
 
 `/cd ../other-project` continues the same conversation in another directory. `Tab` completes the path, and `/cd` alone shows the current one. The agent then uses the instructions, commands and saved permissions of the new project, and the permission mode goes back to normal. From then on, the conversation is resumed from that directory.
@@ -327,7 +336,9 @@ Its lines are built into the program: it uses no tokens and sends nothing. It is
 
 ### Cost
 
-While it works, the line above the text box shows the tokens it has generated in that turn, such as `↓ 1.2k tokens`. It is an estimate until each reply ends, and it does not include subagents.
+While it works, the line above the text box shows the tokens it has generated in that turn, such as `↓ 1.2k tokens`. It is an estimate until each reply ends, and it does not include subagents. When the turn ends, a line such as `✻ Swam for 1m 6s · 3.4k tokens` stays in the conversation. It is free: the model does not write it.
+
+`/cost` also shows the balance of your whole account with DeepSeek or Kimi. Checking it uses no tokens. Qwen does not offer a way to check it, and Ollama does not need one.
 
 `/cost` is an estimate based on the prices published in December 2026, including DeepSeek's double rate at peak hours. For Qwen it uses the Singapore prices without the cache discount, so the real cost can be lower. Local models are free. The official figure is in your account with each provider.
 
@@ -462,6 +473,7 @@ The agent can leave servers and long processes running while it keeps working. I
   "theme": "auto",
   "language": "auto",
   "sandbox": false,
+  "recap": true,
   "localContext": 32768
 }
 ```

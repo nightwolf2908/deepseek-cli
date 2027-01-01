@@ -40,7 +40,8 @@ var slashCommands = []slashCommand{
 	{"/btw", "Ask a side question while it keeps working"},
 	{"/compact", "Summarize the conversation; accepts what to keep"},
 	{"/context", "Show how much context is in use"},
-	{"/cost", "Show tokens and estimated cost"},
+	{"/cost", "Show tokens, estimated cost and account balance"},
+	{"/recap", "Summarize what was done; /recap off stops automatic ones"},
 	{"/init", "Analyze the project and create DEEPSEEK.md"},
 	{"/continue", "Continue an unfinished turn"},
 	{"/buddy", "Hatch a companion; also pet, name, off and on"},
@@ -67,8 +68,6 @@ Shortcuts
   ctrl+o             Show or hide full output and reasoning
   ctrl+v             Paste an image, if the model supports them
   ctrl+c twice       Quit`
-
-var workingWords = []string{"Diving", "Swimming", "Exploring the deep", "Riding the current", "Coming up for air"}
 
 type (
 	textMsg      string
@@ -204,6 +203,7 @@ type ui struct {
 	sideWidth     int // tamaño de la caja dibujada; 0 si no se ve
 	sideHeight    int
 	sideMD        markdownRenderer
+	recap         recapState
 	pet           *buddy // nil si aún no ha nacido
 	lastKey       time.Time
 	setup         *setup // bienvenida o cambio de clave; nil si no se muestra
@@ -212,6 +212,7 @@ type ui struct {
 	contextTokens int
 	working       bool
 	started       time.Time
+	word          workingWord // la de este turno
 	ticks         int
 	turnTokens    int // generados en este turno, según el servicio
 	streamed      int // caracteres recibidos que el servicio aún no ha contado
@@ -388,6 +389,19 @@ func (u *ui) handle(msg tea.Msg) tea.Cmd {
 		if u.pick != nil && u.pick.kind == "mcp" {
 			u.openMCP(u.pick.index)
 		}
+	case tea.FocusMsg:
+		return u.setAway(false)
+	case tea.BlurMsg:
+		return u.setAway(true)
+	case recapTickMsg:
+		if int(msg) == u.recap.id && u.wantsRecap() {
+			return u.startRecap(false)
+		}
+	case recapMsg:
+		u.finishRecap(msg)
+	case balanceMsg:
+		msg.entry.balance = msg.text
+		u.screen.redraw()
 	case btwTickMsg:
 		if side := u.sideByID(int(msg)); side != nil && side.busy {
 			return btwTick(side.id)
@@ -527,11 +541,13 @@ func (u *ui) tick() tea.Cmd {
 }
 
 func (u *ui) startWorking() (context.Context, tea.Cmd) {
+	u.stopRecap()
 	u.agent.setSide(u.idleSide()) // hasta que el agente dé su primer paso
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel, u.working, u.started, u.ticks = cancel, true, time.Now(), 0
 	u.status, u.hint, u.turnTokens, u.streamed = "", "", 0, 0
 	u.tickID++
+	u.word = nextWord(u.word)
 	return ctx, u.tick()
 }
 
@@ -571,6 +587,9 @@ func (u *ui) finishTurn(msg turnDoneMsg) tea.Cmd {
 		u.styled(styleWarn, "Action rejected. Tell me what to do differently.")
 	case msg.err == nil:
 		u.react("done")
+		summary := u.turnSummary()
+		u.print(func() string { return "\n" + hang("  ", styleDim.Render(summary), u.width) })
+		u.recap.turnEnded, u.recap.done = time.Now(), false
 	default:
 		u.react("error")
 		u.failure(msg.err)
@@ -599,7 +618,7 @@ func (u *ui) finishTurn(msg turnDoneMsg) tea.Cmd {
 		u.queue = nil
 		u.setInput(text)
 	}
-	return tea.Batch(u.loadFiles(), u.nextQueued())
+	return tea.Batch(u.loadFiles(), u.nextQueued(), u.scheduleRecap())
 }
 
 func (u *ui) nextQueued() tea.Cmd {
@@ -745,6 +764,8 @@ func (u *ui) handleKey(key tea.KeyMsg) tea.Cmd {
 			return u.askBtw(strings.TrimSpace(question))
 		} else if command == "/buddy" {
 			return u.buddyCommand(strings.TrimSpace(question)) // no toca al agente
+		} else if argument := strings.TrimSpace(question); command == "/recap" && argument != "" {
+			return u.recapCommand(argument) // apagarlo no espera a que termine
 		}
 		if u.working {
 			u.queue = append(u.queue, text)
@@ -1174,6 +1195,10 @@ func (u *ui) openConfig(index int) {
 	if u.agent.sandbox {
 		sandbox = "yes"
 	}
+	recap := "off"
+	if u.config.Recap {
+		recap = "on, when you come back (uses a few tokens)"
+	}
 	u.pick = &picker{kind: "config", title: "Preferences", index: index, items: []menuItem{
 		{"Model", u.model},
 		{"Reasoning", orDefault(u.effortShown(), "not adjustable")},
@@ -1181,6 +1206,7 @@ func (u *ui) openConfig(index int) {
 		{"Theme", u.config.Theme},
 		{"Response language", u.config.Language},
 		{"Sandboxed commands", sandbox},
+		{"Session recap", recap},
 	}}
 }
 
@@ -1220,6 +1246,8 @@ func (u *ui) changeSetting(index int) tea.Cmd {
 	case 5:
 		u.agent.sandbox = !u.agent.sandbox
 		u.save("sandbox", u.agent.sandbox)
+	case 6:
+		u.setRecap(!u.config.Recap)
 	}
 	u.openConfig(index)
 	return nil
@@ -1479,7 +1507,9 @@ func (u *ui) slash(command, argument string) tea.Cmd {
 	case "/compact":
 		return u.compact(argument)
 	case "/cost":
-		u.report(u.session.Usage.report())
+		return u.showCost()
+	case "/recap":
+		return u.recapCommand(argument)
 	case "/context":
 		u.agent.memory = &u.session.Memory
 		u.report(u.agent.contextReport(u.session.Messages, u.contextTokens))
@@ -1702,28 +1732,31 @@ func (u *ui) tokensShown() string {
 	case n == 0:
 		return ""
 	case n < 1000:
-		return fmt.Sprintf("↓ %d tokens · ", n)
+		return fmt.Sprintf("%d tokens", n)
 	default:
-		return fmt.Sprintf("↓ %.1fk tokens · ", float64(n)/1000)
+		return fmt.Sprintf("%.1fk tokens", float64(n)/1000)
 	}
 }
 
 func (u *ui) workingLine() string {
 	frames := []string{"∙", "•", "●", "•"}
 	elapsed := time.Since(u.started)
-	label := workingWords[int(elapsed.Seconds())/8%len(workingWords)]
+	label, detail := u.word.now, ""
 	if len(u.agents) == 1 {
 		label = "Waiting for a subagent"
 	} else if len(u.agents) > 1 {
 		label = fmt.Sprintf("Waiting for %d subagents", len(u.agents))
 	}
 	if u.thought != "" {
-		label = "Thinking"
+		detail = "thinking · "
 	}
 	if u.status != "" {
 		label = terminalText(u.status)
 	}
-	line := styleMain.Render(frames[u.ticks/2%len(frames)]+" "+label+"…") + styleDim.Render(fmt.Sprintf(" (%ds · %sesc to interrupt)", int(elapsed.Seconds()), u.tokensShown()))
+	if tokens := u.tokensShown(); tokens != "" {
+		detail = "↓ " + tokens + " · " + detail
+	}
+	line := styleMain.Render(frames[u.ticks/2%len(frames)]+" "+label+"…") + styleDim.Render(fmt.Sprintf(" (%s · %sesc to interrupt)", shortDuration(elapsed), detail))
 	return ansi.Truncate(line, u.width-1, "…")
 }
 
